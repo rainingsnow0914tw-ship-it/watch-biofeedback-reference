@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- connectedDevice 類型要求至少持有其中一個連線類權限 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- /ring 使用鬧鐘音訊屬性，不受一般響鈴／靜音模式控制；震動是 normal permission。 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 重開機之後自己爬起來。沒有這個，手機重開一次電腦就再也連不上，
+         而且看不出來 —— 手錶照樣在收，只是我拿不到。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- 讓 app 查得到其他 app 的中文名字（只限有桌面圖示的） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_bridge_phone"
+        android:label="小橘橋接"
+        android:theme="@android:style/Theme.DeviceDefault">
+
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- ⚠ Health Connect 規定：沒有這個 intent-filter，
+                 系統**不會**把 health 權限給這個 app，而且不會說為什麼。
+                 （這跟 08-26 漏掉 /audio pathPrefix 是同一類坑：
+                   宣告漏了，程式再對也沒用，兩邊都不報錯。） -->
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+        </activity>
+
+        <!-- Android 14+ 走這個別名式宣告 -->
+        <activity-alias
+            android:name="ViewPermissionUsageActivity"
+            android:exported="true"
+            android:targetActivity=".MainActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
+
+        
+        <service
+            android:name=".WearReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/bio" />
+                <!-- ⚠ 2026-08-26：**這一行漏掉會安靜地整條路不通。**
+                     手錶那邊 log 印「錄音已交給資料層」、手機的 onDataChanged
+                     也寫好了 /audio 的處理 —— 但 manifest 只訂閱 /bio，
+                     所以 WearableListenerService 根本不會被叫起來，
+                     **兩邊都沒有任何錯誤訊息**。
+                     加路徑到資料層是「宣告」不是「程式」，很容易只改程式忘了改宣告。 -->
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/audio" />
+            </intent-filter>
+            
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/said" />
+                <!-- 11-13 code33：錶的「燈」入口。少這一行整條路會安靜不通。 -->
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/lamp" />
+            </intent-filter>
+        </service>
+
+        
+        <service
+            android:name=".DealWatcher"
+            android:exported="true"
+            android:label="小橘優惠過濾"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- 讓電腦來拿資料的小伺服器 -->
+        <service
+            android:name=".BridgeServer"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- 看門狗。exported=true 是為了讓我能用 adb 手動觸發做驗證 ——
+             沒有這個就只能等 15 分鐘才知道它對不對。
+             它不接受任何參數，被亂觸發最多就是多檢查一次。 -->
+        <receiver
+            android:name=".StaleWatchdog"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.watchbridge.WATCHDOG" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 2026-10-21 活動辨識：Google Play 服務在「狀態轉換」時把結果送到這裡（explicit intent，不用 intent-filter）。 -->
+        <receiver
+            android:name=".ActivityReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- 同手錶端：刻意不用 directBootAware，解鎖前 filesDir 掛載不到。 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

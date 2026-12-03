@@ -1,0 +1,1794 @@
+package com.example.watchbridge
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.health.services.client.HealthServices
+import androidx.health.services.client.MeasureCallback
+import androidx.health.services.client.data.Availability
+import androidx.health.services.client.data.DataPointContainer
+import androidx.health.services.client.data.DataType
+import androidx.health.services.client.data.DataTypeAvailability
+import androidx.health.services.client.data.DeltaDataType
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+
+class CollectorService : Service() {
+
+    private val measureClient by lazy { HealthServices.getClient(this).measureClient }
+    private val samsung by lazy { SamsungSensors(this) }
+    private val motion by lazy { MotionSampler(this, hz = 5) }
+    private val env by lazy { EnvSampler(this) }   // 2026-10-22 code63 環境光＋氣壓
+
+    private lateinit var out: File
+    private var hrCount = 0
+
+    // 心率降頻用的狀態。詳細理由寫在 onDataReceived 裡。
+    private var lastHrBpm = 0
+    private var lastHrAt = 0L
+    private var lastHrCount = 0
+
+    
+    private val bootMs =
+        System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+    /**
+     * 錶在不在手上 —— **三態，不是布林**。
+     *
+     * ⚠ 2026-08-16 改。原本是 `private var onBody = true`，兩個問題：
+     *
+     *   一、**預設 true = 零證據就宣稱戴著。** 服務剛啟動、第一個
+     *       availability 事件還沒到之前，它一律說「在手上」。
+     *
+     *   二、**`ACQUIRING`（還在找訊號）被算成在手上。**
+     *       實測三天：ACQUIRING 出現 33/8/17 次，比 AVAILABLE 還多。
+     *
+     * 為什麼這件事很嚴重：離腕放在充電座上的錶，動作量比睡著的人還靜
+     * （實測 219 分鐘、中位 42、95.9% 低於任何合理門檻）。
+     * 所以**「在不在手上」是所有身體判斷的唯一前置閘門**，
+     * 而那個閘門本來預設開著。
+     *
+     * 三態的意義：**「不知道」永遠不能當成「在手上」。**
+     * 下游看到 unknown 一律回「說不準」，不是回「正常」。
+     */
+    private var onBody: String = ONBODY_UNKNOWN
+
+    /** 最後一次收到 availability 的時刻。太久沒更新就退回「不知道」。 */
+    private var onBodyAt = 0L
+
+    /** 最後一次量到有效脈搏。**跟 availability 完全獨立的一條證據。** */
+    private var lastPulseAt = 0L
+
+    /**
+     * 最後一次皮膚溫度，以及**溫差**（皮膚 − 錶身）。
+     *
+     * 第三條獨立證據，2026-08-25 加的。前兩條在下面那個洞裡會互相矛盾，
+     * 而**矛盾的時候需要的是第三票，不是把其中一票調大聲。**
+     */
+    private var lastTempAt = 0L
+    private var lastTempDelta = 0.0
+    
+    private var lastSkinC = Double.NaN
+    private var lastMotion = Double.NaN
+    private var lastMotionAt = 0L
+
+    /** 上次因為「脈搏回來了」踢三星感測器的時刻。用來限制踢的頻率。 */
+    private var lastKickAt = 0L
+
+    /** 上次主動去要一筆體溫的時刻。 */
+    private var lastTempAskAt = 0L
+
+    
+    @Volatile private var userOffAt = 0L
+    private val offPrefs by lazy {
+        getSharedPreferences("collector_off_wrist", Context.MODE_PRIVATE)
+    }
+
+    private fun persistUserOffAt(markedAt: Long) {
+        userOffAt = markedAt
+        if (!offPrefs.edit().putLong("user_off_at", markedAt).commit()) {
+            Log.e(TAG, "脫錶標記未能持久化；本次服務仍保留記憶體標記")
+        }
+    }
+
+    private fun expireUserOffAt(now: Long) {
+        if (userOffAt > 0 && UserOffPolicy.restore(userOffAt, now) == 0L) {
+            userOffAt = 0L
+            offPrefs.edit().remove("user_off_at").apply()
+            Log.i(TAG, "舊脫錶標記已過期；後續回到感測器證據，無證據就 unknown")
+        }
+    }
+
+    
+    private var lastChargingAt = 0L
+
+    
+    private fun wearState(charging: Boolean): String {
+        val now = System.currentTimeMillis()
+        expireUserOffAt(now)
+        val availFresh = onBodyAt > 0 && now - onBodyAt <= ONBODY_STALE_MS
+        val pulseFresh = lastPulseAt > 0 && now - lastPulseAt <= PULSE_FRESH_MS
+
+        
+        //   （比 charging 還前面嗎？不 —— 充電是物理事實，兩者不會衝突；
+        //     放在 charging 後面只是因為充電那條更便宜。）
+        // 只用十二小時過期，不因單一脈搏永久清掉標記：離腕 PPG 可能是假訊號。
+        val userSaysOff = UserOffPolicy.isExplicitlyOff(userOffAt, lastPulseAt, now)
+        if (charging) lastChargingAt = now
+        // 剛下充電座那段，錶身還是熱的 → 溫度的否決票不算數。
+        val tempPoisoned = lastChargingAt > 0 && now - lastChargingAt <= AFTER_CHARGE_BLIND_MS
+
+        return when {
+            // ⚠ 2026-08-18：**在充電座上就是沒戴，這件事不需要推論。**
+            //
+            //   實測 08-18 一整天：272 筆 unknown 裡有 237 筆（87%）是
+            //   **錶充飽了還躺在充電座上** —— availability 早就過期、脈搏當然也沒有，
+            
+            //
+            //   但充電這件事是**電路上的物理事實**，比任何感測器都硬：
+            //   一支接著充電線的錶不可能在手腕上。
+            //   放這一條之後，今天的盲區從 19.5% 掉到 2.5%。
+            //
+            //   為什麼這很重要：影子模式的三條出場條件之一就是「瞎掉的時數 < 20%」，
+            //   而 19.5% 那個數字**幾乎全部是這一個可以直接消掉的原因**。
+            //   不修的話，我會拿一份「勉強及格」的成績單去說系統看得見 ——
+            //   而真正的盲區其實只有 2.5%，兩個數字導向完全不同的判斷。
+            charging -> ONBODY_OFF
+            userSaysOff -> ONBODY_OFF        // ★ 人講的話，不用再猜
+
+            // ⚠⚠ 2026-08-25：這裡本來只有一行 `availFresh && onBody == OFF -> OFF`，
+            
+            //
+            
+            //    心率 14:30:16 就恢復了（status=1、HR=99，貨真價實的脈搏），
+            //    **但 on_body 到 14:38 還在說「沒戴」。**
+            //
+            //    去翻 availability 的事件史才看懂：
+            //      14:23:04  UNAVAILABLE_DEVICE_OFF_BODY   ← 脫下來，正確
+            //      14:29:56  ACQUIRING                     ← 戴回去，它只說「我在讀」
+            //      （然後就沒有了 —— **AVAILABLE 一直沒來**）
+            //
+            //    整天 34 個 availability 事件裡，AVAILABLE 只出現 4 次，
+            //    而且每一次前面都是 UNAVAILABLE→ACQUIRING→AVAILABLE 這個**重啟**的形狀。
+            
+            //
+            //    後果有多嚴重：ONBODY_STALE_MS 是一小時，所以在那一小時裡
+            //    **所有以 on_body 當閘門的判斷全部關著** —— 警報不會響、
+            //    worn_minutes 少算、triage 一律回「說不準」。
+            
+            //
+            //    為什麼不能只用「脈搏回來了」就翻案：拿九天資料重放過，
+            //    那樣會翻掉 46,975 筆，其中 **5.2% 被溫度打臉**（錶壓在東西上
+            //    也會吐出漂亮的假脈搏 —— 08-20 02 時就是這樣，HR=96 status=1）。
+            //    所以要第三票。
+            availFresh && onBody == ONBODY_OFF -> {
+                val offAge = now - onBodyAt
+                // **這一拍脈搏是不是在它說「我離開了」之後才出現的。**
+                // 不用門檻，用因果順序 —— 桌上的錶不會生出新的有效脈搏。
+                val pulseAfterOff = lastPulseAt > onBodyAt
+                val tempFresh = lastTempAt > 0 && now - lastTempAt <= TEMP_FRESH_MS
+                // ⚠ 2026-08-26 第二次修正：**溫度從「必要票」降級成「否決票」。**
+                //
+                //   第一版要求溫差 > +0.15 才肯翻案。裝上去當天早上就看到它失效：
+                
+                //   **但溫度停在 04:17 那一批，溫差 +0.11 —— 差 0.04 過不了門檻。**
+                
+                //
+                //   查了才知道根本原因：**皮膚溫度本來就很稀疏。**
+                //   九天資料，戴著時的批次空檔中位數是 **485~3127 秒（8~52 分鐘）**，
+                //   90 百分位大多是一小時。要求「10 分鐘內的新鮮溫度」等於
+                //   **大部分時候根本沒有票可以投** —— 重放九天，65.7% 的情況溫度是空的。
+                //
+                //   那要不要乾脆讓脈搏自己說了算？先去問資料會不會出事：
+                //   九天裡「on_body=off 但有看似有效的心率」共 **51,396 筆**，
+                //   ```
+                //     中位 80   95% 93   99% 98   最高 118
+                //     ≥120（警報門檻）：**0 筆**
+                //   ```
+                //   **假脈搏從來沒有到過警報門檻。** 最高 118，而門檻是 120。
+                //   所以誤判成 inferred_on 不會製造假警報，最多讓戴錶時數多算一點。
+                //
+                
+                //   兩種錯的代價差太多了，所以：
+                //
+                //       溫度說「明顯沒戴」→ 否決，維持 off
+                //       溫度沒話說         → 相信脈搏
+                //
+                //   ⚠ 這裡**故意**保留 08-20 那型的風險（錶壓在東西上吐假脈搏）。
+                //     代價已經量過了：那型的心率上限是 118，碰不到警報。
+                //     如果哪天看到 off-body 的假脈搏破 120，這一條要立刻重新檢討。
+                when {
+                    // 剛講的話要信。裝置說「我離開手腕了」的那一刻，它是對的。
+                    offAge <= ONBODY_OFF_TRUST_MS -> ONBODY_OFF
+                    // 溫度否決票：溫差明顯是負的，那就真的不在手上。
+                    // ⚠ 但剛下充電座那 15 分鐘不算 —— 那時候錶身是熱的，
+                    //   溫差會強烈負值**卻其實戴著**（2026-08-26 實測 -5.95）。
+                    pulseAfterOff && tempFresh && !tempPoisoned &&
+                        lastTempDelta < DELTA_OFF -> ONBODY_OFF
+                    // 有新脈搏、溫度沒有反對 → 當成戴著（inferred_on 本來就比 on 弱）
+                    pulseAfterOff -> ONBODY_INFERRED_ON
+                    else -> ONBODY_OFF
+                }
+            }
+            availFresh && onBody == ONBODY_ON -> ONBODY_ON
+            pulseFresh -> ONBODY_INFERRED_ON                    // 沒人講話但脈搏在
+            else -> ONBODY_UNKNOWN
+        }
+    }
+
+    /**
+     * 這個結論怎麼來的。**分析時要能分辨「不知道」的三種原因** ——
+     * 「從來沒知道過」跟「知道過但過期了」的資訊量差很多。
+     */
+    private fun wearWhy(charging: Boolean): String {
+        val now = System.currentTimeMillis()
+        val availAge = if (onBodyAt > 0) (now - onBodyAt) / 1000 else -1
+        val pulseAge = if (lastPulseAt > 0) (now - lastPulseAt) / 1000 else -1
+        val userOff = if (userOffAt > 0) (now - userOffAt) / 1000 else -1
+        return "avail=$onBody(${availAge}s) pulse=${pulseAge}s chg=$charging 她說脫錶=${userOff}s"
+    }
+
+    private val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
+    private val day = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    
+    private fun sensorWatchdog() {
+        val now = System.currentTimeMillis()
+        samsung.sweepTempNow(now)          // 逾時保險：卡住的隨選請求要收掉
+        if (hardPending) return            // 12-02：徹底重連斷開的那幾秒，不要去踢一個正在重連的東西
+        val (_, charging) = battery()
+        if (charging) { acqStreak = 0; motionPeak = 0.0; return }   // 12-02：充電中不算「卡在 ACQUIRING」，重新數
+
+        // ── 溫度太舊就主動去要一筆（2026-08-26 加）──────────────
+        //
+        //   佩戴判斷需要溫度當否決票，但 CONTINUOUS 那條是**一批一批**送的，
+        //   實測空檔中位數 8~52 分鐘 —— 決策要用的時候常常沒有。
+        //   這支錶支援 SKIN_TEMPERATURE_ON_DEMAND，所以不要等，直接去要。
+        //
+        
+        //     錶放在抽屜裡的時候去量體溫，只是白白耗電。
+        val tempAge = if (lastTempAt > 0) now - lastTempAt else Long.MAX_VALUE
+        val pulseAlive = lastPulseAt > 0 && now - lastPulseAt <= PULSE_FRESH_MS
+        if (pulseAlive && tempAge > TEMP_ASK_AFTER_MS &&
+            now - lastTempAskAt > TEMP_ASK_COOLDOWN_MS
+        ) {
+            lastTempAskAt = now
+            val sent = samsung.requestTempNow()
+            val ageTxt = if (lastTempAt == 0L) "從來沒有過" else "${tempAge / 60000} 分鐘沒更新"
+            Log.i(TAG, "溫度$ageTxt —— 主動要一筆（送出=$sent）")
+        }
+        val pulseAge = if (lastPulseAt > 0) now - lastPulseAt else Long.MAX_VALUE
+        val confidentlyOff = onBody == ONBODY_OFF && now - onBodyAt <= ONBODY_STALE_MS
+        // 11-07 code100：系統心率斷 10 分鐘 → 自己從綠光 PPG 算。
+        // code101：這一分鐘剛開 PPG 就不要同時踢三星（restartTrackers）—— 20:15:05 第一次實測兩件事同一毫秒發生，q 只有 0.29。
+        if (ppgFallback(now, pulseAge, confidentlyOff)) return
+        if (pulseAge <= SENSOR_DEAD_MS) return
+        val cooldown = if (confidentlyOff) KICK_COOLDOWN_OFF_MS else KICK_COOLDOWN_MS
+        if (now - lastKickAt < cooldown) return
+        lastKickAt = now
+
+        // ── 12-02 silent-3：脫錶不重掛、連 4 踢都卡著就徹底重連（判斷全在 HrRefreshPolicy，純函式有測試）──
+        //   「脫錶中重掛會卡死」是 11-18 的假設（工程日誌 3016、3041），沒坐實 → 兩件事各記各的事件，才分得出誰有用。
+        //   12-02 複查：**先**算別的感測器（皮溫＋溫差＋動作，不靠心率）說不說戴著；它說戴著就不算脫錶 ——
+        //   HS 卡死時會自己冒假的 OFF_BODY、佩戴融合判斷的 off 也會多停最多一小時，那兩個都是壞掉的那條說的話（見 isOffBody）。
+        val motionAge = if (lastMotionAt > 0) now - lastMotionAt else Long.MAX_VALUE
+        val worn = HrRefreshPolicy.wornByOtherSensors(
+            lastSkinC, if (lastTempAt > 0) lastTempDelta else Double.NaN, tempAge, motionAge, motionPeak)
+        val wearOff = wearState(false) == ONBODY_OFF          // 走到這裡一定沒在充電
+        val availAge = if (lastAvailAt > 0) now - lastAvailAt else Long.MAX_VALUE
+        val offBody = HrRefreshPolicy.isOffBody(lastAvailRaw, availAge, wearOff, worn)
+        acqStreak = HrRefreshPolicy.nextAcqStreak(acqStreak, lastAvailRaw, false, offBody, false, worn)
+        val sinceHard = if (lastHardAt > 0) now - lastHardAt else Long.MAX_VALUE
+        when (HrRefreshPolicy.decideHard(acqStreak, worn, offBody, false, sinceHard, hardTriesEpisode, hardGaveUpLogged)) {
+            HrRefreshPolicy.HardAct.RECONNECT -> { startHardReconnect(pulseAge, "watchdog"); return }   // 這一踢由徹底重連取代
+            HrRefreshPolicy.HardAct.GIVE_UP -> {
+                hardGaveUpLogged = true
+                Log.w(TAG, "❤ 徹底重連試了 $hardTriesEpisode 次心率都沒回來 —— 不再自動試。等人：請她點開 App／強制停止再點開（11-19 的做法）或重開錶")
+                write("hr_hard_reconnect") { put("phase", "gave_up"); put("tries", hardTriesEpisode); put("acq_kicks", acqStreak) }
+            }
+            HrRefreshPolicy.HardAct.NONE -> Unit
+        }
+        if (acqStreak == 0) motionPeak = 0.0                 // 不是「卡著」的這一段 → 動作最大值重新算
+        val (logSkip, skipLogged) = HrRefreshPolicy.offBodySkipLog(offBody, offBodySkipLogged)
+        offBodySkipLogged = skipLogged
+        if (logSkip) {
+            Log.i(TAG, "看門狗：脫錶中（avail=$lastAvailRaw，佩戴判斷 off=$wearOff，皮溫與動作也沒說戴著）—— 不重掛 Health Services 心率（這段只記這一筆）")
+            write("hr_rereg_skip_offbody") {
+                put("avail_raw", lastAvailRaw); put("wear_off", wearOff); put("worn", worn)
+                put("avail_age_s", if (availAge == Long.MAX_VALUE) -1 else availAge / 1000)
+                put("pulse_age_s", if (pulseAge == Long.MAX_VALUE) -1 else pulseAge / 1000)
+            }
+        }
+
+        val ageTxt = if (pulseAge == Long.MAX_VALUE) "從來沒有過" else "${pulseAge / 1000}秒"
+        Log.i(TAG, "看門狗：心率斷了 $ageTxt（avail=$onBody）—— 踢三星感測器")
+        write("sensor_kick") {
+            put("pulse_age_s", if (pulseAge == Long.MAX_VALUE) -1 else pulseAge / 1000)
+            put("avail", onBody)
+            put("avail_raw", lastAvailRaw); put("acq_kicks", acqStreak)   // 12-02：電腦看得到「連第幾踢還卡著」
+            put("worn", worn); put("off_body", offBody)                   // 12-02 複查：脫錶判斷的兩個輸入，事後才對得起來
+        }
+        // ⚠ 三星這條脫錶時照踢（12-02 刻意不動）：戴回去時 Health Services 常只發 ACQUIRING 不發 AVAILABLE，
+        //   onBody 會停在 off 最多一小時，三星的皮溫／IBI 要靠這一腳才回得來（08-13、08-25 的教訓）。
+        runCatching { samsung.restartTrackers() }
+            .onFailure { Log.e(TAG, "踢失敗：$it") }
+        refreshHr("watchdog", offBody)   // 11-07 code99：Health Services 那條也要重掛，不只三星；12-02：脫錶時不掛
+    }
+
+    // ── 12-02 silent-3：心率卡著的「徹底重連」（同一個行程裡，不殺行程）────────────
+    //   比 restart_collector 徹底：Health Services 拆掉後**空一段**才掛回去，三星整條 disconnectService 再重新 connect。
+    //   ⚠ 最壞情況（12-02 複查更正；原本寫「最壞只是沒幫上忙、其他資料只斷這幾秒」是錯的）：
+    //     三星斷開後要是連不回來，皮溫／IBI／動作整段停；看門狗、AdbKeeper（自動開回無線偵錯）、走路判斷、週日體重提醒
+    //     都掛在三星的動作窗口上（onRecord 的 motion），會一起停。sdkGuardTick 補 rebind 最多 2 次，放棄後不再自動做任何事
+    //     （舊的 sdk_stall 也先停）。救回來的路：電腦經藍牙下 restart_collector（資料流停了會改成 rebind）、adb_on 開回無線偵錯；
+    
+    
+    //   全程只寫資料流（hr_hard_reconnect），不出聲、不震、不發通知。
+    //   by：watchdog（看門狗自動）／drill（adb 演練）。
+    private fun startHardReconnect(pulseAge: Long, by: String) {
+        val now = System.currentTimeMillis()
+        hardPending = true; hardAwaitHr = true
+        lastHardAt = now; hardTriesEpisode++; hardTotal++
+        lastReregAt = now
+        val kicks = acqStreak
+        val peak = motionPeak
+        acqStreak = 0; motionPeak = 0.0
+        Log.w(TAG, "❤ 徹底重連（$by）：心率連 $kicks 踢都卡著、皮膚溫度與動作說戴著（演練不看這些）—— 這段第 $hardTriesEpisode 次")
+        write("hr_hard_reconnect") {
+            put("phase", "start"); put("by", by); put("n", hardTriesEpisode); put("acq_kicks", kicks)
+            put("pulse_age_s", if (pulseAge == Long.MAX_VALUE) -1 else pulseAge / 1000)
+            put("skin_c", if (lastSkinC.isNaN()) JSONObject.NULL else Math.round(lastSkinC * 100) / 100.0)
+            put("delta_c", Math.round(lastTempDelta * 100) / 100.0)
+            put("motion_peak", Math.round(peak * 10) / 10.0)
+        }
+        // 這裡是在三星自己的資料回呼裡（動作窗口 → 看門狗）：不要在回呼裡拆三星，丟到主執行緒做。
+        sdkGuard.post(hardStep1)
+    }
+
+    private val hardStep1 = Runnable {
+        // 斷開那幾秒不讓 CPU 睡（逾時自動放）：計時器是 uptime，CPU 睡著的話「等 5 秒」會變成不知道多久
+        runCatching {
+            hardWake = getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "watchbridge:hrhard")
+                .apply { acquire(HrRefreshPolicy.HARD_PAUSE_MS + 15_000L) }
+        }
+        // ① Health Services：整個拆掉（一般重掛是拆了馬上掛回去，這裡要空一段）
+        runCatching { measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, callback) }
+            .onFailure { Log.e(TAG, "徹底重連：拆 Health Services 失敗", it) }
+        // ② 三星：解掉全部 tracker＋disconnectService（stop 不清 sink，等一下 rebind 用同一個 sink 重新 start）
+        runCatching { samsung.stop() }.onFailure { Log.e(TAG, "徹底重連：斷三星失敗", it) }
+        // ③ 等幾秒再連
+        sdkGuard.postDelayed(hardStep2, HrRefreshPolicy.HARD_PAUSE_MS)
+    }
+
+    private val hardStep2 = Runnable {
+        val hs = runCatching { measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, callback); "registered" }
+            .getOrElse { "failed: ${it.toString().take(120)}" }
+        val sdk = runCatching { samsung.rebind() }.getOrElse { "rebind_failed: ${it.toString().take(120)}" }
+        val now = System.currentTimeMillis()
+        hardReconnectAt = now; hardSdkRetries = 0; hardSdkRetryAt = 0L
+        lastReregAt = now; lastKickAt = now     // 剛連上，看門狗下一腳至少再等一個冷卻
+        hardPending = false
+        releaseHardWake()
+        Log.i(TAG, "❤ 徹底重連：重新連上（Health Services=$hs，三星=$sdk）")
+        write("hr_hard_reconnect") { put("phase", "reconnect"); put("n", hardTriesEpisode); put("hs", hs); put("sdk", sdk) }
+    }
+
+    private fun releaseHardWake() {
+        runCatching { hardWake?.takeIf { it.isHeld }?.release() }
+        hardWake = null
+    }
+
+    // ── 11-07 code100：PPG 備援心率（☎ 總機：HAL heartrate「qsh connection is not alive」，但 ppg_multi_25hz 還活著）──
+    //   觸發與節奏在 PpgHrPolicy（純函式有測試）：系統心率斷 ≥10 分鐘、不在充電、沒有明確脫錶 → 每 10 分鐘量 30 秒。
+    //   算法在 PpgHr。算出來寫 type=hr＋src="ppg"（下游照讀 bpm；要分來源看 src），沒算出來寫 ppg_try 說原因。
+    //   ⚠ 刻意**不**更新 lastPulseAt：那個代表「系統心率活著」，更新了備援就會自己停掉、看門狗也不再踢系統那條。
+    private var lastPpgTryAt = 0L
+    private var lastPpgAt = 0L
+    private var lastPpgBpm = 0
+    private var lastPpgQ = 0.0
+    private var ppgTries = 0
+    private var ppgOks = 0
+    private var lastPpgResult = ""
+    private var ppgWake: android.os.PowerManager.WakeLock? = null
+
+    /** 回 true＝這一分鐘開始量了（呼叫端這分鐘就別再踢三星）。 */
+    private fun ppgFallback(now: Long, pulseAge: Long, confidentlyOff: Boolean): Boolean {
+        val since = if (lastPpgTryAt > 0) now - lastPpgTryAt else Long.MAX_VALUE
+        if (!PpgHrPolicy.shouldTry(pulseAge, since, false, confidentlyOff, samsung.ppgSupported)) return false
+        lastPpgTryAt = now
+        return startPpg("fallback")
+    }
+
+    /**
+     * 真正開始量（備援和 adb 手動共用）。code102：why＝fallback／adb。
+     * 手動那條（am broadcast -a com.example.watchbridge.PPG_NOW）不管系統心率活不活都量 ——
+     * 心率活著的時候反而最好用：同一支錶、同一段時間的系統 bpm 就是標準答案（存成 ref_hr）。
+     */
+    private fun startPpg(why: String): Boolean {
+        ppgMotionAtStart = lastMotion
+        ppgWhy = why
+        synchronized(ppgRef) { ppgRef.clear() }
+        ppgTries++
+        // 量的那 30 秒不讓 CPU 睡（逾時自動放，最多 WINDOW_S+15 秒）；量完就放
+        runCatching {
+            ppgWake = getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "watchbridge:ppghr")
+                .apply { acquire((PpgHrPolicy.WINDOW_S + 15) * 1000L) }
+        }
+        val r = samsung.startPpgWindow(PpgHrPolicy.WINDOW_S) { ts, vs, bad -> ppgActive = false; onPpgWindow(ts, vs, bad) }
+        lastPpgResult = r
+        if (r != "started") {
+            releasePpgWake()
+            write("ppg_try") { put("ok", false); put("why", r); put("trigger", why) }
+            return false
+        }
+        ppgActive = true
+        return true
+    }
+
+    private var ppgMotionAtStart = Double.NaN
+    private var ppgWhy = ""
+    @Volatile private var ppgActive = false
+    /** code102：PPG 量的那 30 秒裡，Health Services 每一筆系統心率（標準答案） */
+    private val ppgRef = ArrayList<Int>()
+
+    /** code101：原始波形留在錶上 files/ppg_raw/（ASCII 路徑，adb run-as 拉得回來），只留最新 60 個，拿來離線調算法。 */
+    private fun savePpgRaw(ts: LongArray, vs: DoubleArray, e: PpgHr.Est?) {
+        runCatching {
+            if (ts.isEmpty()) return
+            val dir = File(filesDir, "ppg_raw").apply { mkdirs() }
+            val name = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date(ts.first())) +
+                "_q" + (if (e != null) Math.round(e.quality * 100) else 0) + ".json"
+            val o = JSONObject().put("t0", ts.first())
+                .put("dt", org.json.JSONArray().apply { ts.forEach { put(it - ts.first()) } })
+                .put("v", org.json.JSONArray().apply { vs.forEach { put(it.toLong()) } })
+                .put("q", e?.quality ?: JSONObject.NULL).put("bpm_guess", e?.bpm ?: JSONObject.NULL)
+                .put("motion", if (ppgMotionAtStart.isNaN()) JSONObject.NULL else ppgMotionAtStart)
+                .put("trigger", ppgWhy)
+                .put("ref_hr", org.json.JSONArray().apply { synchronized(ppgRef) { ppgRef.forEach { put(it) } } })
+            File(dir, name).writeText(o.toString())
+            dir.listFiles()?.sortedByDescending { it.name }?.drop(60)?.forEach { it.delete() }
+        }.onFailure { Log.w(TAG, "PPG 原始波形存不了：$it") }
+    }
+
+    private fun releasePpgWake() {
+        runCatching { ppgWake?.takeIf { it.isHeld }?.release() }
+        ppgWake = null
+    }
+
+    private fun onPpgWindow(ts: LongArray, vs: DoubleArray, bad: Int) {
+        releasePpgWake()
+        val e = runCatching { PpgHr.estimate(ts, vs) }.getOrNull()
+        savePpgRaw(ts, vs, e)
+        if (e != null && e.ok) {
+            val bpm = Math.round(e.bpm).toInt()
+            ppgOks++; lastPpgAt = System.currentTimeMillis(); lastPpgBpm = bpm; lastPpgQ = e.quality
+            lastPpgResult = "ok"
+            Log.i(TAG, "🫀 PPG 備援心率 $bpm bpm（q=${"%.2f".format(e.quality)}，${ts.size} 筆）")
+            // code102：adb 手動量的是測試，寫 ppg_test，不混進真正的 hr（下游不一定看 src）
+            write(if (ppgWhy == "adb") "ppg_test" else "hr") {
+                put("bpm", bpm)
+                put("src", "ppg")
+                synchronized(ppgRef) { if (ppgRef.isNotEmpty()) put("ref_hr_median", ppgRef.sorted()[ppgRef.size / 2]) }
+                put("q", Math.round(e.quality * 100) / 100.0)
+                put("sensor_t", ts.last())
+                put("win_s", Math.round(e.seconds * 10) / 10.0)
+                put("n", ts.size)
+                if (bad > 0) put("bad_status", bad)
+            }
+        } else {
+            lastPpgResult = if (e == null) "too_few_samples" else "low_quality"
+            Log.i(TAG, "🫀 PPG 備援沒算出來：$lastPpgResult（${ts.size} 筆，q=${e?.quality}）")
+            write("ppg_try") {
+                put("ok", false); put("why", lastPpgResult); put("n", ts.size)
+                if (!ppgMotionAtStart.isNaN()) put("motion", ppgMotionAtStart)   // code101：低品質是不是因為在動
+                if (e != null) { put("q", Math.round(e.quality * 100) / 100.0); put("bpm_guess", Math.round(e.bpm)) }
+                if (bad > 0) put("bad_status", bad)
+            }
+        }
+    }
+
+    // ── 11-07 code99：心率重掛＋權限檢查（判斷在 HrRefreshPolicy，純函式有測試）─────────
+    private var lastReregAt = 0L
+    private var permReported: List<String>? = null
+    private var permReportAt = 0L
+
+    // ── 12-02 silent-3：脫錶不重掛＋卡在 ACQUIRING 就徹底重連（判斷在 HrRefreshPolicy，純函式有測試）──
+    /** Health Services 最後一句 availability 的短代號（HrRefreshPolicy.AVAIL_*）；"" ＝這個行程還沒聽過。 */
+    @Volatile private var lastAvailRaw = ""
+    /** 那一句是什麼時候說的（12-02 複查：OFF_BODY 滿一小時就不算數，見 HrRefreshPolicy.isOffBody）。 */
+    @Volatile private var lastAvailAt = 0L
+    /** 看門狗連第幾踢時還卡著（ACQUIRING，或戴著時的 OFF_BODY；心率回來、脫錶、充電都歸零）。 */
+    private var acqStreak = 0
+    /** 這一段（上次歸零以來）每分鐘動作量的最大值：桌上的錶一小時都在 6～7，戴著睡也會翻身。 */
+    private var motionPeak = 0.0
+    /** 這一段脫錶已經記過 hr_rereg_skip_offbody 了（同一段只記第一筆）。 */
+    private var offBodySkipLogged = false
+    private var lastHardAt = 0L
+    /** 這一段「心率一直沒回來」做過幾次徹底重連（心率回來才歸零；上限 HrRefreshPolicy.HARD_MAX_PER_EPISODE）。 */
+    private var hardTriesEpisode = 0
+    private var hardGaveUpLogged = false
+    private var hardTotal = 0
+    @Volatile private var hardPending = false
+    @Volatile private var hardAwaitHr = false
+    /** 徹底重連第二步（重新連上）的時刻；> 0 時 sdkGuardTick 在看三星有沒有回來。 */
+    private var hardReconnectAt = 0L
+    private var hardSdkRetries = 0
+    private var hardSdkRetryAt = 0L
+    /**
+     * 徹底重連後三星補連放棄了（12-02 複查）。動作一回來就清掉。
+     * 放棄期間：舊的 sdk_stall 不踢（不然每 5 分鐘無上限）、遠端 restart_collector 改成 rebind。
+     */
+    @Volatile private var hardSdkGaveUp = false
+    private var hardWake: android.os.PowerManager.WakeLock? = null
+
+    /** 查心率要的四個權限；缺的清單變了、或還缺而且滿一小時，就寫一筆 perm_missing（ok=true 代表補回來了）。 */
+    fun checkPerms(): List<String> {
+        val granted = HrRefreshPolicy.NEEDED.associateWith {
+            checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        val miss = HrRefreshPolicy.missing(granted)
+        val now = System.currentTimeMillis()
+        if (HrRefreshPolicy.shouldReportPerms(miss, permReported, permReportAt, now)) {
+            permReportAt = now
+            write("perm_missing") { put("missing", org.json.JSONArray(miss)); put("ok", miss.isEmpty()) }
+            Log.w(TAG, "心率權限：" + if (miss.isEmpty()) "都補回來了" else "缺 $miss")
+        }
+        permReported = miss
+        return miss
+    }
+
+    
+    fun refreshHr(why: String, offBody: Boolean = false): String {
+        if (hardPending) return "hard_reconnect_in_progress"   // 12-02：徹底重連空檔中，別插一腳（會變成重複掛號）
+        val now = System.currentTimeMillis()
+        val hrAge = if (lastHrAt > 0) now - lastHrAt else Long.MAX_VALUE
+        val since = if (lastReregAt > 0) now - lastReregAt else Long.MAX_VALUE
+        val miss = checkPerms()
+        if (!HrRefreshPolicy.shouldReregister(why, hrAge, since, offBody)) {
+            return if (why == "watchdog" && offBody) "hr_skip_offbody" else "hr_fresh_or_too_soon"
+        }
+        lastReregAt = now
+        write("hr_rereg") {
+            put("why", why); put("hr_age_s", if (hrAge == Long.MAX_VALUE) -1 else hrAge / 1000)
+            put("missing", org.json.JSONArray(miss))
+        }
+        Log.i(TAG, "重掛 Health Services 心率（$why）")
+        return runCatching {
+            val f = measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, callback)
+            f.addListener({
+                runCatching { measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, callback) }
+                    .onFailure { Log.e(TAG, "重掛心率失敗", it); write("hr_rereg") { put("why", why); put("error", it.toString().take(120)) } }
+            }, mainExecutor)
+            "hr_reregistered"
+        }.getOrElse { "hr_rereg_failed: $it" }
+    }
+
+    // ── 遠端診斷（11-05 code92，Diag.kt 呼叫）──────────────────────
+    /** 佩戴融合判斷＋心率新鮮度，給電腦經手機問。只讀。 */
+    fun diagSnapshot(): JSONObject {
+        val now = System.currentTimeMillis()
+        val (pct, charging) = battery()
+        fun age(t: Long) = if (t > 0) (now - t) / 1000 else -1
+        return JSONObject()
+            .put("wear", wearState(charging)).put("wear_why", wearWhy(charging))
+            .put("battery", pct).put("charging", charging)
+            .put("hr_bpm", lastHrBpm).put("hr_age_s", age(lastHrAt))
+            .put("pulse_age_s", age(lastPulseAt)).put("temp_age_s", age(lastTempAt))
+            .put("last_kick_age_s", age(lastKickAt)).put("hr_count", hrCount)
+            // 11-07 code97：數值本身（JSONObject.put 遇 NaN 會丟例外 → 沒有就放 null）
+            .put("skin_c", if (lastSkinC.isNaN()) JSONObject.NULL else Math.round(lastSkinC * 100) / 100.0)
+            .put("skin_age_s", age(lastTempAt))
+            .put("motion", if (lastMotion.isNaN()) JSONObject.NULL else lastMotion)
+            .put("motion_age_s", age(lastMotionAt))
+            // 11-07 code100：PPG 備援心率
+            .put("sdk_connected", samsung.connected).put("sdk_rebinds", sdkRebinds)   // code103
+            .put("stall_kicks", stallKicks).put("ppg_enabled", PpgHrPolicy.ENABLED)    // code104
+            // 11-08 code105：計步器＋忘了帶手機
+            .put("step_total", stepTotal).put("step_age_s", age(stepAt))
+            .put("step_perm", stepPermitted()).put("step_registered", stepRegistered).put("step_stalls", stepStalls)
+            .put("walk_streak", walkStreak)
+            .put("phone_nearby", phoneNearby ?: JSONObject.NULL)
+            .put("phone_away_s", if (phoneAwaySince > 0) (now - phoneAwaySince) / 1000 else 0)
+            .put("phone_alerts", phoneAlerts)
+            // 11-08 code106：Wi-Fi 卡住
+            .put("wifi_seen_age_s", age(wifiSeenAt)).put("wifi_cycles", wifiCycles)
+            .put("wifi_notified", wifiNotified).put("wifi_stuck_episodes", wifiStuckEpisodes)
+            .put("ppg_supported", samsung.ppgSupported)
+            .put("ppg_bpm", lastPpgBpm).put("ppg_q", Math.round(lastPpgQ * 100) / 100.0)
+            .put("ppg_age_s", age(lastPpgAt)).put("ppg_try_age_s", age(lastPpgTryAt))
+            .put("ppg_tries", ppgTries).put("ppg_oks", ppgOks).put("ppg_last", lastPpgResult)
+            // 12-02 silent-3：心率卡死的看門狗（脫錶不重掛、徹底重連）
+            .put("hr_avail_raw", lastAvailRaw).put("hr_acq_kicks", acqStreak)
+            .put("hr_hard_total", hardTotal).put("hr_hard_episode", hardTriesEpisode)
+            .put("hr_hard_last_age_s", age(lastHardAt)).put("hr_hard_pending", hardPending)
+            .put("hr_hard_gave_up", hardGaveUpLogged).put("hr_offbody_skip", offBodySkipLogged)
+            .put("motion_peak", Math.round(motionPeak * 10) / 10.0)
+            // 12-02 複查：HS 那句話幾秒前說的（OFF_BODY 滿 3600 秒就不算脫錶）、三星補連是不是放棄了（放棄＝要人下 restart_collector）
+            //   ⚠ 三星有沒有活著看 motion_age_s，不要看 sdk_connected（F18：斷線不清，永遠 true）
+            .put("hr_avail_age_s", age(lastAvailAt)).put("hr_hard_sdk_gave_up", hardSdkGaveUp)
+    }
+
+    /**
+     * 11-07 code97 遠端 send_now：立刻送一輪（同 SendAlarm 鬧鐘那條，只是不用等 10 分鐘）。
+     * 自己 startService 給自己：服務本來就在前景，不會被背景限制擋；真正的傳送仍走 onStartCommand 那條（有 sending 鎖，不會重疊）。
+     */
+    fun sendNow(): String {
+        if (sending.get()) return "already_sending"
+        return runCatching {
+            startService(Intent(this, CollectorService::class.java).setAction(SendAlarm.ACTION)); "sent"
+        }.getOrElse { "start_failed: $it" }
+    }
+
+    /**
+     * 遠端「重啟收集」：不停前景服務（背景重開會被系統擋），只重掛三星感測器，跟看門狗踢一腳同一招。
+     * 12-02 複查：三星資料流（動作）停了 ≥5 分鐘、或徹底重連後補連放棄了 → 改成 rebind（斷線重連，SdkRebindPolicy.remoteKickRebinds）。
+     *   restartTrackers 救不了斷掉的連線（F18：connected 斷線不清，它只會對沒連上的服務 startWanted）；
+     *   hard_restart 還不在手機白名單 → 這是電腦經藍牙救三星唯一的路。rebind 丟到主執行緒做（跟 sdkGuardTick、徹底重連同一條）。
+     */
+    fun kickSensors(): String {
+        val now = System.currentTimeMillis()
+        lastKickAt = now
+        // 動作從沒進來過就從三星啟動那一刻算；服務還在 onCreate（sdkStartAt 還沒設）就當成剛開始，不 rebind
+        val streamAge = when {
+            lastMotionAt > 0 -> now - lastMotionAt
+            sdkStartAt > 0 -> now - sdkStartAt
+            else -> 0L
+        }
+        val rebind = !hardPending && SdkRebindPolicy.remoteKickRebinds(streamAge, hardSdkGaveUp)
+        write("sensor_kick") {
+            put("by", "remote_diag"); put("avail", onBody)
+            put("stream_age_s", streamAge / 1000); put("sdk_rebind", rebind)
+        }
+        val k = when {
+            hardPending -> "hard_reconnect_in_progress"   // 徹底重連的第二步會自己 rebind，不疊
+            rebind -> { sdkGuard.post { remoteRebind(streamAge) }; "rebind_posted" }
+            else -> runCatching { samsung.restartTrackers(); "kicked" }.getOrElse { "kick_failed: $it" }
+        }
+        return "$k+${refreshHr("remote")}"   // 11-07 code99：連 Health Services 心率一起重掛
+    }
+
+    /** 12-02 複查：遠端 restart_collector 遇到三星資料流停了 → 斷線重連（主執行緒）。結果寫 sdk_rebind by=remote_diag。 */
+    private fun remoteRebind(streamAge: Long) {
+        val r = runCatching { samsung.rebind() }.getOrElse { "rebind_failed: ${it.toString().take(120)}" }
+        // 徹底重連的補連還在觀察中 → 自動的下一次 rebind 從現在起再等 3 分鐘，不跟人下的這次擠在一起
+        if (hardReconnectAt > 0) hardSdkRetryAt = System.currentTimeMillis()
+        Log.w(TAG, "🔌 遠端 restart_collector：三星資料流 ${streamAge / 1000} 秒沒進來（補連放棄=$hardSdkGaveUp）—— 改成重 bind：$r")
+        write("sdk_rebind") {
+            put("by", "remote_diag"); put("stream_age_s", streamAge / 1000)
+            put("after_hard_gave_up", hardSdkGaveUp); put("result", r)
+        }
+    }
+
+    
+    fun hardRestart(): String {
+        val alarm = scheduleRestart(this, HARD_RESTART_ALARM_MS)
+        val now = System.currentTimeMillis()
+        write("hr_hard_restart") {
+            put("phase", "kill"); put("by", "diag"); put("exact_alarm", alarm)
+            put("pulse_age_s", if (lastPulseAt > 0) (now - lastPulseAt) / 1000 else -1)
+            put("avail_raw", lastAvailRaw)
+        }
+        JsonlBuffer.flush()
+        Log.w(TAG, "♻ hard_restart：${HARD_RESTART_KILL_MS / 1000} 秒後結束行程，${HARD_RESTART_ALARM_MS / 1000} 秒的鬧鐘叫回來（精確=$alarm）")
+        // 到結束行程前不讓 CPU 睡（計時器是 uptime）；行程結束時自然放掉
+        runCatching {
+            getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "watchbridge:hardrestart")
+                .acquire(HARD_RESTART_KILL_MS + 5_000L)
+        }
+        sdkGuard.postDelayed({
+            runCatching { measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, callback) }
+            runCatching { samsung.stop() }
+            JsonlBuffer.flush()
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, HARD_RESTART_KILL_MS)
+        return if (alarm) "restarting" else "restarting_inexact_alarm"
+    }
+
+    // ── 電池 ────────────────────────────────────────────────────
+    // 用黏性廣播讀當下狀態就夠，不用註冊接收器一直被叫醒。
+    /** 探針進度一句話送回畫面。畫面沒開也沒關係，廣播沒人收就算了。 */
+    private fun probeSay(text: String) {
+        sendBroadcast(Intent(ProbeActivity.STATUS).apply { setPackage(packageName); putExtra("text", text) })
+    }
+
+    
+    private fun biaProfile(): com.samsung.android.service.health.tracking.data.TrackerUserProfile {
+        val sp = getSharedPreferences("probe_profile", Context.MODE_PRIVATE)
+        return com.samsung.android.service.health.tracking.data.TrackerUserProfile.Builder()
+            .setHeight(sp.getFloat("height", 160f))
+            .setWeight(sp.getFloat("weight", 55f))
+            .setGender(sp.getInt("gender", 0))
+            .setAge(sp.getInt("age", 35))
+            .build()
+    }
+
+    private fun battery(): Pair<Int, Boolean> {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return -1 to false
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        return (if (level < 0) -1 else level * 100 / scale) to charging
+    }
+
+    // ── 寫檔 ────────────────────────────────────────────────────
+    /**
+     * 一行一筆 JSON，直接 append。
+     *
+     * 刻意不做批次緩衝：手錶隨時可能被系統收掉，
+     * 攢在記憶體裡的東西會跟著沒。**寧可多寫幾次磁碟，也不要丟資料。**
+     */
+    private fun write(type: String, body: JSONObject.() -> Unit) {
+        val (level, charging) = battery()
+        val o = JSONObject().apply {
+            put("t", iso.format(Date()))
+            put("type", type)
+            put("batt", level)
+            put("charging", charging)
+            // ⚠ 這裡送出的是三態字串（on / off / unknown），不再是 true/false。
+            //   下游**必須**把 unknown 當成「不知道」，不能當成 false 也不能當成 true。
+            val wear = wearState(charging)
+            put("on_body", wear)
+            // 不是明確的 on/off 就把來源帶上 —— 分析時要看得出這個結論怎麼來的。
+            if (wear != ONBODY_ON && wear != ONBODY_OFF) put("on_body_why", wearWhy(charging))
+            body()
+        }
+        try {
+            val f = File(out, "${day.format(Date())}.jsonl")
+            JsonlBuffer.append(f, o.toString())   // 10-28 code67：攢著每 15 秒寫一次，不再一分鐘開關檔 70 次
+        } catch (e: Exception) {
+            Log.e(TAG, "寫檔失敗", e)
+        }
+    }
+
+    // ── Health Services 即時心率 ────────────────────────────────
+    private val callback = object : MeasureCallback {
+        override fun onAvailabilityChanged(
+            dataType: DeltaDataType<*, *>, availability: Availability
+        ) {
+            // 這裡是「在不在手上」最可靠的來源 —— 裝置**主動說**的，
+            // 不是我們從「資料沒了」猜出來的。
+            // （2026-08-13 的教訓：我看到資料斷了就說「應該是充電」，
+            //   結果那只是取樣間隔。沒有資料不是一種資料。）
+            val wasOff = onBody == ONBODY_OFF
+            // ⚠ ACQUIRING 不算「在手上」—— 它的意思是「我還不知道」。
+            //   把「還不知道」算成「在手上」，等於用零證據打開所有身體判斷的閘門。
+            // ⚠ 2026-08-16 第二次修正。第一版把 ACQUIRING 也算成 unknown，
+            //   但實測當天的分佈是：
+            //       ACQUIRING 25 次、OFF_BODY 24 次、**AVAILABLE 只有 5 次**
+            //   如果 ACQUIRING 一律當「不知道」，系統會有大半時間什麼都不能判 ——
+            //   那不是謹慎，是把自己弄瞎。
+            //
+            //   想清楚語意：**ACQUIRING 的意思是「我正在重新讀」，不是「我忘了」。**
+            //   它是狀態轉換中的過渡，不是對既有知識的否定。
+            //   所以 ACQUIRING **沿用上一個已知狀態**，而不是清空。
+            //
+            //   安全性由 ONBODY_STALE_MS 那道時限守著：ACQUIRING 卡超過一小時
+            //   沒有變成 AVAILABLE 或 OFF_BODY，onBodyNow() 照樣會退回 unknown。
+            //   **過渡可以沿用，卡住不行。**
+            when (availability) {
+                DataTypeAvailability.AVAILABLE -> {
+                    onBody = ONBODY_ON; onBodyAt = System.currentTimeMillis()
+                }
+                DataTypeAvailability.UNAVAILABLE_DEVICE_OFF_BODY -> {
+                    onBody = ONBODY_OFF; onBodyAt = System.currentTimeMillis()
+                }
+                DataTypeAvailability.ACQUIRING -> {
+                    // 沿用舊值，但**不更新時間戳** —— 這樣過期時鐘會繼續走，
+                    // 一直 ACQUIRING 下去終究會過期成 unknown。
+                }
+                else -> {
+                    onBody = ONBODY_UNKNOWN; onBodyAt = System.currentTimeMillis()
+                }
+            }
+            // 12-02 silent-3：記下「最後一句原文」。onBody 遇到 ACQUIRING 會沿用舊值，看不出現在是不是卡在 ACQUIRING。
+            lastAvailRaw = when (availability) {
+                DataTypeAvailability.AVAILABLE -> HrRefreshPolicy.AVAIL_AVAILABLE
+                DataTypeAvailability.ACQUIRING -> HrRefreshPolicy.AVAIL_ACQUIRING
+                DataTypeAvailability.UNAVAILABLE_DEVICE_OFF_BODY -> HrRefreshPolicy.AVAIL_OFF_BODY
+                else -> HrRefreshPolicy.AVAIL_UNAVAILABLE
+            }
+            lastAvailAt = System.currentTimeMillis()   // 12-02 複查：OFF_BODY 滿一小時就不算脫錶（isOffBody）
+            write("availability") { put("state", availability.toString()) }
+            Log.i(TAG, "availability=$availability")
+
+            // 從「沒戴」回到「戴上」：三星那條不會自己恢復，要踢它一下。
+            // 不踢的話心率會回來、但皮膚溫度和 IBI 整晚都是空的（2026-08-13 實測）。
+            if (wasOff && onBody == ONBODY_ON) {
+                Log.i(TAG, "戴回來了，重新掛三星的感測器")
+                samsung.restartTrackers()
+            }
+        }
+
+        override fun onDataReceived(data: DataPointContainer) {
+            for (p in data.getData(DataType.HEART_RATE_BPM)) {
+                hrCount++
+                val bpm = p.value.toInt()
+                if (ppgActive && bpm > 0) synchronized(ppgRef) { ppgRef += bpm }   // code102：PPG 對照用的標準答案
+                if (bpm <= 0) continue          // 沒讀到的時候會給 0，別讓它污染基準
+
+                // ⚠ 2026-08-17 14:40：量到有效心跳 = **錶一定在某個人的手腕上**。
+                //
+                //   這是比 availability 更硬的證據 —— availability 是三星的推論，
+                //   脈搏是物理事實。
+                //
+                //   為什麼非加不可：availability **只在狀態改變時才發**，
+                //   穩定戴著好幾小時完全不會有事件。而 08-16 我加的 15 分鐘過期規則
+                //   就把那些時段全部判成 unknown ——
+                //   實測結果：**一天 845 分鐘裡有 708 分鐘（83.8%）是「不知道」**，
+                //   而 triage 對 unknown 一律回「說不準」→ **判斷層又變成廢的**。
+                //
+                //   那是我 08-16 修「預設 true」修過頭造成的。修對一半比不修更糟：
+                //   零證據宣稱戴著是錯的，但把「有脈搏」也說成不知道，
+                //   等於把自己弄瞎。
+                // ⚠ 這裡**不覆蓋 availability**（我第一版是直接覆蓋，那是錯的）。
+                
+                //   不能直接等於佩戴狀態 unknown。佩戴狀態該用多證據融合。」
+                //   所以脈搏獨立記在自己的變數裡，融合在 wearState() 裡做。
+                lastPulseAt = System.currentTimeMillis()
+                // 12-02 silent-3：心率回來＝這一段卡死結束 → 計數全部歸零；剛做過徹底重連就記一筆「有用」（只記一次）
+                if (hardAwaitHr) {
+                    hardAwaitHr = false
+                    val afterS = (lastPulseAt - lastHardAt) / 1000
+                    write("hr_hard_reconnect") { put("phase", "recovered"); put("n", hardTriesEpisode); put("after_s", afterS) }
+                    Log.i(TAG, "❤ 徹底重連後心率回來了（${afterS} 秒）")
+                }
+                acqStreak = 0; motionPeak = 0.0
+                hardTriesEpisode = 0; hardGaveUpLogged = false; offBodySkipLogged = false
+
+                // 2026-08-25：踢感測器的邏輯移到 sensorWatchdog()，
+                // 由每分鐘的動作窗口驅動 —— 見那個函式上面的說明（**這裡會死結**）。
+
+                // ⚠ 2026-08-17 05:20 修的**資料損失** bug。
+                //
+                //   這裡本來是 `val now = System.currentTimeMillis()` —— 牆上的時鐘。
+                //   **Health Services 是整批送資料的**：一次 onDataReceived 可能帶進
+                //   兩百多筆、橫跨十分鐘的樣本，而它們是在**同一毫秒**被交到手上的。
+                //   用牆上的時鐘判斷「距離上次多久」，整批只有第一筆通得過，
+                //   **其餘兩百多筆全部被丟掉** —— 十分鐘的心率被壓成一個點。
+                //
+                //   實測證據（v0.24 跑 19.6 分鐘）：
+                //       04:55:02  bpm=85   略過=0
+                //       05:05:03  bpm=100  略過=527  跳動=true
+                //   兩筆間隔十分鐘，而且第二筆是靠「跳動」規則才寫出來的 ——
+                //   **「每分鐘一筆」那條十分鐘內一次都沒觸發。**
+                //
+                //   而且時間戳也是錯的：整批都會被蓋上「送達時間」，
+                //   不是「量到的時間」。分析時看到的心率會集中在幾個尖峰上，
+                //   中間一片空白 —— 看起來像感測器壞了。
+                //
+                //   這跟皮膚溫度那個坑是同一隻病（當時的修法是 p.timestamp）。
+                //   **凡是感測器資料，時間一律用樣本自己的，不要用寫入的那一刻。**
+                val sampleMs = bootMs + p.timeDurationFromBoot.toMillis()
+                val now = sampleMs
+
+                // ⚠ 2026-08-17 降頻。**這一型佔了全部資料的 39.2%，而且是重複的** ——
+                //     三星 SDK 那條 `hr_ibi` 的紀錄裡本來就帶著 hr 欄位。
+                //     兩者來源不同（Health Services vs 三星），留著互相對照有價值，
+                //     但**不需要一秒一次**。
+                //
+                //     省下來的不是硬碟（手機還有 653 GB），**是藍牙要搬的量**。
+                //     少四成 = 每次醒來追得更快 = 鋸齒更不容易再出現。
+                //
+                // ⚠ 但**不可以**做成單純的「每分鐘寫一筆」。
+                //     那樣會把兩筆之間的變化整段抹掉 —— 而那正好是警報唯一的依據。
+                //     心率從 70 衝到 130 再掉回來，如果剛好落在間隔裡，
+                //     檔案裡會看起來一整分鐘都很平靜。
+                //     **對一個要判斷「人是不是出事了」的系統，這是不能接受的。**
+                //
+                //     所以規則是兩條：
+                //       · 平常     —— 每分鐘一筆（基線用）
+                //       · 一有跳動 —— 立刻寫，最快五秒一筆（事件用）
+                //     最壞情況（劇烈運動）約每分鐘 12 筆，仍比原本的 60 筆少八成。
+                val jumped = lastHrBpm > 0 &&
+                        kotlin.math.abs(bpm - lastHrBpm) >= HR_JUMP_BPM &&
+                        now - lastHrAt >= HR_JUMP_MIN_GAP_MS
+                if (now - lastHrAt >= HR_EVERY_MS || jumped) {
+                    // skipped 記下這一筆代表吃掉了幾個原始樣本 ——
+                    // 分析時才分得出「感測器停了」和「只是我降頻了」。
+                    val skipped = hrCount - lastHrCount - 1
+                    write("hr") {
+                        put("bpm", bpm)
+                        put("skipped", skipped.coerceAtLeast(0))
+                        // 樣本自己的時間。跟三星那條的 sensor_t 同名同義 ——
+                        // **分析時一律用這個，不要用外層的 t**（那是寫入時間）。
+                        put("sensor_t", sampleMs)
+                        if (jumped) put("jump", true)
+                    }
+                    lastHrBpm = bpm; lastHrAt = now; lastHrCount = hrCount
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val savedUserOffAt = offPrefs.getLong("user_off_at", 0L)
+        userOffAt = UserOffPolicy.restore(savedUserOffAt, System.currentTimeMillis())
+        if (savedUserOffAt != userOffAt) {
+            offPrefs.edit().remove("user_off_at").apply()
+        }
+        out = File(filesDir, "生理資料").apply { mkdirs() }
+        startForeground(NOTIF_ID, notification())
+        live = this
+        // 11-05 code92：「📶 保持Wi-Fi」記住狀態——裝新版／重開機後 BootReceiver 叫起本服務，這裡照上次的選擇恢復。
+        runCatching { WifiKeeper.restore(this) }.onFailure { Log.w(TAG, "保持Wi-Fi 恢復失敗：$it") }
+
+        // 這裡本來抓了一個 PARTIAL_WAKE_LOCK。**已經拿掉。**
+        //
+        // 拿掉的理由：WakeLock 是土法煉鋼，在手錶上很耗電，而且實測沒有解決問題。
+        // 正解是 OngoingActivity + CATEGORY_WORKOUT（見 notification()）——
+        // 那是 Wear OS 給健康量測 app 的正式管道，
+        // 系統認得它，就不會在螢幕暗掉時把服務凍住。
+        //
+        // 來源：GitHub 上 KAIST iclab 的 GalaxyWatch-PPG-Logger。
+        
+        // 就是那一句話讓我找到這個做法的。
+
+        // 11-08：原本寫死 "0.22-sendfix"，裝到 1.08 還在報 0.22，害總機以為沒裝上 → 改讀真的版本
+        val ver = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        write("service_start") { put("version", ver) }
+
+        runCatching {
+            measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, callback)
+        }.onFailure { Log.e(TAG, "Health Services 註冊失敗", it) }
+        lastReregAt = System.currentTimeMillis()
+        checkPerms()   // 11-07 code99：權限缺了要大聲記（perm_missing），不能再無聲歸零兩天半
+
+        // ⚠ 順序很重要：onRecord 一定要在 samsung.start() **之前**設好。
+        //
+        //   2026-08-16 實測踩到：三星 SDK 的連線回呼跑在**背景執行緒**上，
+        //   會跟 onCreate 的後續程式碼賽跑。原本 onRecord 設在 start() 後面十幾行，
+        //   結果 onConnectionSuccess 先跑到 —— 那時候 onRecord 還是 null，
+        //   那一筆 sdk_status **就這樣掉了**，而且沒有任何跡象。
+        //
+        //   諷刺的是我加那筆記錄的目的正是「不要讓東西安靜消失」。
+        SamsungSensors.onRecord = { type, json ->
+            write(type) {
+                json(this)
+                if (type == "motion") {   // 11-08 code105：計步器（-1＝從沒收到過事件）
+                    put("step_total", stepTotal)
+                    put("step_age_s", if (stepAt > 0) (System.currentTimeMillis() - stepAt) / 1000 else -1)
+                }
+            }
+            // 動作窗口是**唯一在任何狀態下都會持續進來的東西** —— 拿它當心跳。
+            if (type == "motion") {
+                // 11-07 code97：記最近動作量給 status（出錯不能拖垮收集）
+                runCatching {
+                    val o = JSONObject().also { json(it) }
+                    if (o.has("activity")) {
+                        lastMotion = o.optDouble("activity"); lastMotionAt = System.currentTimeMillis()
+                        if (!lastMotion.isNaN() && lastMotion > motionPeak) motionPeak = lastMotion   // 12-02 silent-3：這一段動作最大值（判「戴著」用）
+                        
+                        if (hardSdkGaveUp) {
+                            hardSdkGaveUp = false
+                            Log.i(TAG, "❤ 三星補連放棄之後，動作又回來了")
+                            write("hr_hard_reconnect") { put("phase", "sdk_back_after_give_up") }
+                        }
+                    }
+                    // 11-08 code105：走路判斷 → 計步器停擺看門狗＋忘了帶手機
+                    walkTick(o.optDouble("activity", Double.NaN), o.optDouble("still_ratio", Double.NaN))
+                }
+                sensorWatchdog()
+                // 11-05：無線偵錯被系統關掉就開回來（只在保持Wi-Fi 開著時）。出錯不能拖垮收集。
+                runCatching { AdbKeeper.ensure(this@CollectorService) }
+                // 2026-09-17：週日體重提醒。內部自己吃掉所有例外 —— 提醒壞掉不能拖垮收集。
+                每週體重.檢查(this@CollectorService, lastPulseAt)
+            }
+        }
+        // 探針進度 → 廣播給 ProbeActivity 顯示（code64）。
+        SamsungSensors.probeStatus = { text -> probeSay(text) }
+        // ⚠ 跟 onRecord 一樣，一定要在 samsung.start() **之前**設好。
+        SamsungSensors.onTemp = { skin, air ->
+            lastTempAt = System.currentTimeMillis()
+            lastTempDelta = (skin - air).toDouble()
+            lastSkinC = skin.toDouble()
+        }
+
+        // 三星那層獨立跑，它連不上也不能拖累已經驗證可用的即時心率。
+        samsung.start { line -> Log.i(TAG, "samsung: $line") }
+        runCatching { registerSteps() }   // 11-08 code105：自己聽計步器（錶面 STEP_COUNT 停在 0 那晚要分得出是誰壞）
+        sdkStartAt = System.currentTimeMillis()
+        sdkGuard.postDelayed(sdkGuardTick, 60_000L)   // code103：獨立計時器，不靠動作窗口（見 SdkRebindPolicy）
+
+        // 2026-10-22 code63：環境光＋氣壓，每分鐘一行 env。零新權限；批次交付（見 EnvSampler 檔頭）。
+        env.start { w ->
+            write("env") {
+                put("hpa", (w.hpaMed * 100).toInt() / 100.0)
+                put("hpa_min", (w.hpaMin * 100).toInt() / 100.0)
+                put("hpa_max", (w.hpaMax * 100).toInt() / 100.0)
+                put("hpa_n", w.hpaN)
+                put("lux", (w.lux * 10).toInt() / 10.0)
+                put("lux_min", (w.luxMin * 10).toInt() / 10.0)
+                put("lux_max", (w.luxMax * 10).toInt() / 10.0)
+                put("lux_n", w.luxN)
+            }
+        }
+
+        // ⚠ 2026-08-16 停用：MotionSampler（SensorManager 5 Hz）已經撤回。
+        //   理由見 SamsungSensors.kt 裡的長註解 —— 簡短版：
+        //   人不動的時候 CPU 睡，交付被節流，安靜時每分鐘只剩 34 筆取樣。
+        //   **檔案留著不刪**，因為那段踩坑紀錄比程式碼本身值錢。
+        if (false) motion.start { w, hz ->
+            write("motion") {
+                put("samples", w.samples)
+                put("activity", (w.activity * 100).toInt() / 100.0)
+                put("peak", (w.peak * 100).toInt() / 100.0)
+                put("still_ratio", (w.stillRatio * 1000).toInt() / 1000.0)
+                put("hz", hz)
+                put("mv", MotionSampler.METRIC_VERSION)
+                // ⚠ 這個旗標比動作量本身重要。
+                //   取樣不足時動作量會被灌大，而數字看起來完全正常 ——
+                //   2026-08-16 就是這樣讓整晚的睡眠資料變成廢的。
+                //   下游看到 trust=false **一律當作「這一分鐘不知道」**，
+                //   不要拿去算基線、不要拿去判睡眠、不要拿去校門檻。
+                put("trust", w.samples >= MotionSampler.MIN_TRUSTWORTHY_SAMPLES)
+            }
+        }
+        registerReceiver(
+            recControl,
+            IntentFilter().apply {
+                addAction(FallRecorder.ACTION_START)
+                addAction(FallRecorder.ACTION_STOP)
+                addAction(MarkActivity.ACTION)     // 手腕上按的「記一筆」
+                addAction(ProbeActivity.ACTION)    // 🫀 量心電圖／體脂探針（code64）
+                addAction(ProbeActivity.PROFILE)   // BIA 身高體重，只存錶上，不進 git
+                addAction(Buzzer.ACTION)           // 震動測試（不用重編就能換節奏）
+                addAction(Siren.ACTION)            // 警報聲測試（同上，音色要由耳朵決定）
+                addAction(AlarmActivity.ACTION)    // 整套警報演練（畫面＋聲音＋震動）
+                addAction(PpgHrPolicy.ACTION_NOW)  // code102：adb 手動量一次 PPG（收原始波形調算法）
+                addAction(ACTION_HR_HARD_DRILL)    // 12-02 複查：adb 演練心率「徹底重連」（stop()＋rebind() 之前沒在錶上跑過）
+            },
+            Context.RECEIVER_EXPORTED,   // 要讓 adb 的廣播進得來
+        )
+
+        // ⚠ 傳送**不能**跑在 Timer 自己的執行緒上。
+        // 2026-08-15 實測：一次卡死的 await 就讓整個 Timer 執行緒停擺，
+        // 之後再也沒有任何傳送 —— 而且 app 還活著、前景服務還正常，
+        // 完全看不出來。
+        //
+        // 現在 Timer 只負責「叫一聲」，真正的工作丟給獨立的執行緒池。
+        // 就算某一次卡住，下一次的排程照樣會來。
+        // ⚠ 2026-08-16 深夜換掉的東西：這裡本來是
+        //     sendTimer.scheduleAtFixedRate(..., 60_000L, 5 * 60_000L)
+        //   **java.util.Timer 在 Doze 底下會被凍住**，實測 25 分鐘沒送過一次，
+        //   醒來時三次擠在同一秒補齊 —— 整天的傳輸鋸齒就是這個。
+        //   改用系統鬧鐘，休眠底下照樣會響。詳見 SendAlarm 的檔頭。
+        SendAlarm.schedule(this)
+
+        Log.i(TAG, "收集服務啟動，寫到 ${out.absolutePath}")
+    }
+
+    // ── 跌倒測試的遙控 ──────────────────────────────────────────
+    
+    // 我從電腦這邊開始／停止就好。
+    private val recorder by lazy { FallRecorder(this) }
+    private val recControl = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            when (i?.action) {
+                // 標記直接寫進當天的資料檔，跟心率走同一條管線到手機。
+                // **不另外開一條路** —— 少一條路就少一個會壞的地方，
+                // 而且它自動享有既有的補送與斷點續傳。
+                
+                // 每換一個數字就重編一次 APK 的話，這件事根本試不完。
+                Buzzer.ACTION -> {
+                    val pat = i.getStringExtra("pattern") ?: "chloe"
+                    val ok = Buzzer.buzz(this@CollectorService, pat)
+                    Log.i(TAG, "震動測試 $pat → ${if (ok) "送出" else "失敗"}")
+                }
+                // 警報聲測試。跟震動一樣做成廣播可觸發 ——
+                // 音色、音量、聽不聽得見**只有耳朵能判斷**，
+                // 每改一個參數就重編一次 APK 的話這件事試不完。
+                // 整套警報演練。**這條路一定要留著** —— 警報是這個系統
+                // 唯一「平常永遠不會執行到」的路徑，不定期演練的話，
+                // 它會在真的需要的那一天才第一次被執行。
+                AlarmActivity.ACTION -> {
+                    if (i.getBooleanExtra("stop", false)) {
+                        AlarmOverlay.hide(this@CollectorService)
+                    } else if (i.getIntExtra("after", 0) > 0) {
+                        // ⚠ 延遲觸發，**這是唯一能測到「螢幕全黑」情境的方法**。
+                        //
+                        //   2026-08-17 06:00 發現的問題：手錶一睡著，adb 就斷線，
+                        //   所以沒辦法「等它睡著再用 adb 觸發」——
+                        //   **連線這個動作本身就會把它叫醒。**
+                        //
+                        //   而「螢幕全黑時的第一次警報」正是真實情境
+                        //   （半夜倒下的時候，錶一定是黑的），
+                        
+                        //   測不到的情境 ＝ 沒有被驗證過的情境。
+                        val secs = i.getIntExtra("after", 0)
+                        Log.i(TAG, "警報演練：${secs} 秒後觸發（讓螢幕先睡著）")
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                            { AlarmOverlay.show(this@CollectorService) },
+                            secs * 1000L,
+                        )
+                    } else {
+                        Log.i(TAG, "警報演練：開畫面")
+                        // ⚠ 用覆蓋視窗，**不要**改回 startActivity 或全螢幕通知。
+                        //   那兩條在這支錶上都是 BAL_BLOCK，而且是安靜失敗的。
+                        //   證據寫在 AlarmOverlay 的檔頭。
+                        // 備援通知由 AlarmOverlay 在**失敗時**自己發，這裡不要另外發 ——
+                        
+                        AlarmOverlay.show(this@CollectorService)
+                    }
+                }
+                
+                
+                //   adb shell am broadcast -a com.example.watchbridge.HR_HARD_DRILL
+                //   做一次、不看看門狗的條件；上一次還在做就不疊。只寫資料流（hr_hard_reconnect by=drill），不出聲、不震。
+                //   會佔掉「2 小時一次」的間隔（之後 2 小時內看門狗不會自動做）；心率一回來，這段的次數就歸零。
+                ACTION_HR_HARD_DRILL -> {
+                    if (hardPending) {
+                        Log.i(TAG, "徹底重連演練：上一次還在做，這次不疊")
+                    } else {
+                        val now = System.currentTimeMillis()
+                        startHardReconnect(if (lastPulseAt > 0) now - lastPulseAt else Long.MAX_VALUE, "drill")
+                    }
+                }
+                Siren.ACTION -> {
+                    if (i.getBooleanExtra("stop", false)) {
+                        Siren.stop(); Log.i(TAG, "警報聲：停")
+                    } else {
+                        val secs = i.getIntExtra("secs", 15)
+                        val audible = Siren.start(this@CollectorService, secs)
+                        Log.i(TAG, "警報聲測試 ${secs}s → ${if (audible) "有聲" else "⚠ 被靜音，人聽不到"}")
+                    }
+                }
+                MarkActivity.ACTION -> {
+                    val tag = i.getStringExtra("tag") ?: "other"
+
+                    
+                    //
+                    //   這一顆按鈕的全部價值在這裡 —— 不是為了事後分析好看，
+                    //   是為了**當下就把那 76.6% 的模糊地帶關掉**。
+                    //
+                    //   九天資料裡「不是戴著」的 99,300 筆，有 76,107 筆是
+                    //   「裝置說沒戴、但 PPG 還在吐脈搏」—— 那一格我永遠猜不準，
+                    //   而 08-25/26 整晚在調的門檻全都是在猜它。
+                    //
+                    //   ⚠ 為什麼是覆蓋而不是「參考」：
+                    
+                    //     所以**接下來那幾秒的脈搏是真的**，但意義是「正在脫」。
+                    //     如果只當參考，脈搏會繼續把狀態撐在 inferred_on，這顆就白按了。
+                    //
+                    
+                    
+                    //     跟 availability 那條同一個形狀 —— **用因果順序，不用門檻。**
+                    if (tag == "off_wrist") {
+                        onBody = ONBODY_OFF
+                        onBodyAt = System.currentTimeMillis()
+                        persistUserOffAt(onBodyAt)
+                        Log.i(TAG, "她說脫錶了 —— 佩戴狀態直接設成 off，不再靠脈搏猜")
+                    }
+                    val label = i.getStringExtra("label") ?: tag
+                    write("mark") { put("tag", tag); put("label", label) }
+                    Log.i(TAG, "記一筆：$label")
+                }
+                // 2026-10-27 code64：ECG／BIA 探針。畫面只送廣播，tracker 由這裡手上的 samsung 開 ——
+                // 感測器只能有一個主人（08-12 血氧搶出來的教訓）。結果走 write() 同一個 jsonl。
+                PpgHrPolicy.ACTION_NOW -> {
+                    // code104：PPG 會弄崩廠商感測驅動，手動也關（見 PpgHrPolicy.ENABLED）
+                    val ok = if (PpgHrPolicy.ENABLED && samsung.ppgSupported) startPpg("adb") else false
+                    Log.i(TAG, "🫀 手動量 PPG：${if (ok) "開始" else "沒開（supported=${samsung.ppgSupported}，$lastPpgResult）"}")
+                }
+                ProbeActivity.ACTION -> {
+                    val kind = i.getStringExtra("kind") ?: "ecg"
+                    val profile = if (kind == "bia") biaProfile() else null
+                    val msg = samsung.startProbe(kind, profile)
+                    Log.i(TAG, "探針 $kind：$msg")
+                    probeSay(msg)
+                }
+                ProbeActivity.PROFILE -> {
+                    // 身高體重只進錶上的 SharedPreferences。不帶的欄位保留原值。
+                    val sp = getSharedPreferences("probe_profile", Context.MODE_PRIVATE).edit()
+                    if (i.hasExtra("height")) sp.putFloat("height", i.getFloatExtra("height", 0f))
+                    if (i.hasExtra("weight")) sp.putFloat("weight", i.getFloatExtra("weight", 0f))
+                    if (i.hasExtra("gender")) sp.putInt("gender", i.getIntExtra("gender", 0))
+                    if (i.hasExtra("age")) sp.putInt("age", i.getIntExtra("age", 0))
+                    sp.apply()
+                    write("bia_probe") { put("event", "profile_set") }   // 只記「設過了」，不記數值
+                    Log.i(TAG, "BIA 身高體重已存到錶上")
+                }
+                FallRecorder.ACTION_START -> {
+                    val tag = i.getStringExtra("tag") ?: "test"
+                    // motion=true：錄動作畫面送來的（50 Hz、三軌、motion_rec/、抓 wakelock）
+                    val f = if (i.getBooleanExtra("motion", false)) recorder.startMotion(tag)
+                            else recorder.start(tag)
+                    Log.i(TAG, "▶ 錄影開始：$f")
+                }
+                FallRecorder.ACTION_STOP -> Log.i(TAG, "■ 錄影停止，${recorder.stop()} 筆")
+            }
+        }
+    }
+
+    // ── 定期把資料送去手機 ──────────────────────────────────────
+    // 五分鐘一次。刻意不做「一有資料就送」——藍牙傳輸有固定成本，
+    // 攢一批再送比較省電，而且 DataClient 本來就會排隊重送，
+    // 晚五分鐘沒有任何損失。
+    private val sender by lazy { WearSender(this) }
+    // 單執行緒池：一次只送一塊（不要並發搶同一個 offset），
+    // 但**卡住的那一次不會拖垮排程**。
+    private val sendPool = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** 只允許一條傳送執行緒。鬧鐘連續響兩次也不會兩邊搶同一個 offset。 */
+    private val sending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // ⚠ 2026-10-17 08:30 實測：連裝七版之後，**待觸發清單裡沒有 SEND_NOW 鬧鐘**，
+        //   手錶從 07:29 起一小時沒送資料，手機停在 07:30。Android 每次更新套件都會清掉
+        //   這個 app 的鬧鐘；onCreate 那一次排程不知哪次沒排成（之前沒有任何錯誤訊息）。
+        //   所以每次被叫都重排一次 —— 同一個 PendingIntent（FLAG_UPDATE_CURRENT）是冪等的，
+        //   多排不會多響，少排會整條管路安靜死掉。
+        SendAlarm.schedule(this)
+        // 鬧鐘來敲門 → 在**背景執行緒**上送。
+        //
+        // ⚠ 為什麼是這裡而不是在 SendAlarm 裡直接送（2026-08-17 02:07 實測）：
+        //     BroadcastReceiver.onReceive 跑在主執行緒，而 Tasks.await() 禁止在主執行緒呼叫，
+        //     會丟 IllegalStateException: Must not be called on the main application thread。
+        //     那個失敗**不會推進 offset**，所以資料會永遠送不出去，
+        //     而 app 表面上完全正常 —— 比它要修的那個 bug 更嚴重。
+        //
+        //     前景服務沒有 goAsync 那種十秒時限，這裡送最安全。
+        Log.i(TAG, "onStartCommand action=${intent?.action}")
+        // 12-02 silent-3：hard_restart 排的鬧鐘把服務叫回來了 → 記一筆，電腦看得到「殺掉之後真的有回來」
+        if (intent?.action == ACTION_RESTARTED) write("hr_hard_restart") { put("phase", "back") }
+        if (intent?.action == SendAlarm.ACTION) {
+            if (sending.compareAndSet(false, true)) {
+                Thread {
+                    try {
+                        val sender = WearSender(this)
+                        var total = 0
+                        // 一次醒來多送幾塊。回 0 就停 ——
+                        // 可能是送完了，也可能是手機不在（背壓），兩種都不該硬撐。
+                        for (i in 0 until SEND_CHUNKS_PER_WAKE) {
+                            val n = runCatching { sender.sendOnce() }.getOrDefault(0)
+                            if (n == 0) break
+                            total += n
+                        }
+                        Log.i(TAG, "傳送輪結束，總共 $total bytes")
+
+                        
+                        //
+                        //   跟在生理資料後面，是因為**生理資料優先** ——
+                        //   錄音晚幾分鐘到沒關係，心率晚到會影響警報。
+                        //
+                        //   ⚠ 包在自己的 runCatching 裡：錄音那條炸掉**不可以**
+                        //     拖垮生理資料的傳送。這跟看門狗那條「摘要算爆了不可以
+                        //     拖垮看門狗」是同一條規矩。
+                        val audio = runCatching { AudioSender(this).sendOnce() }
+                            .onFailure { Log.e(TAG, "錄音傳送出錯（不影響生理資料）", it) }
+                            .getOrDefault(0)
+                        if (audio > 0) Log.i(TAG, "另外送出 $audio 個錄音檔")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "傳送出錯", e)
+                    } finally {
+                        sending.set(false)
+                    }
+                }.apply { isDaemon = true }.start()
+            } else {
+                Log.i(TAG, "上一輪還在送，這次跳過")
+            }
+        }
+        // 被系統殺掉要自己回來 —— 這支的全部意義就是「不能停」
+        return START_STICKY
+    }
+
+    // ── code103：三星 SDK 啟動卡住就自己重 bind（判斷在 SdkRebindPolicy，純函式有測試）──
+    private var sdkStartAt = 0L
+    private var sdkRebindAt = 0L
+    private var sdkRebinds = 0
+    private val sdkGuard = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sdkGuardTick: Runnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val connected = samsung.connected
+            val since = if (sdkRebindAt > 0) now - sdkRebindAt else Long.MAX_VALUE
+            if (SdkRebindPolicy.shouldRebind(connected, now - sdkStartAt, since, sdkRebinds)) {
+                sdkRebinds++; sdkRebindAt = now
+                val r = samsung.rebind()
+                Log.w(TAG, "🔌 三星 SDK ${(now - sdkStartAt) / 1000} 秒還沒連上 —— 重 bind 第 $sdkRebinds 次：$r")
+                write("sdk_rebind") { put("try", sdkRebinds); put("since_start_s", (now - sdkStartAt) / 1000); put("result", r) }
+            }
+            if (connected && sdkRebinds > 0 && !sdkRebindOkWritten) {
+                sdkRebindOkWritten = true
+                write("sdk_rebind") { put("ok", true); put("tries", sdkRebinds) }
+            }
+            // code104：資料流停擺就重掛（廠商驅動崩潰後 tracker 不會自己回來）
+            val streamAge = now - (if (lastMotionAt > 0) lastMotionAt else sdkStartAt)
+            val sinceStall = if (lastStallKickAt > 0) now - lastStallKickAt else Long.MAX_VALUE
+            // 12-02：徹底重連空檔中不踢。12-02 複查：之後看三星回不回來的那幾分鐘、補連放棄之後也不踢
+            //   （那段由下面「最多 2 次」的 rebind 負責；這裡對斷掉的服務 restartTrackers 沒用，又會每 5 分鐘無上限重掛 HS）
+            val hardBusy = hardPending || hardReconnectAt > 0L || hardSdkGaveUp
+            if (SdkRebindPolicy.shouldKickStall(connected, streamAge, sinceStall, hardBusy)) {
+                lastStallKickAt = now; stallKicks++
+                Log.w(TAG, "🔌 三星資料流 ${streamAge / 1000} 秒沒進來（驅動可能崩過）—— 重掛感測器")
+                write("sdk_stall") { put("stream_age_s", streamAge / 1000); put("kick", stallKicks) }
+                runCatching { samsung.restartTrackers() }.onFailure { Log.e(TAG, "重掛失敗：$it") }
+                refreshHr("stall")
+            }
+            // 12-02 silent-3：徹底重連之後三星資料流（動作）沒回來 → 再 rebind，最多 2 次、每次隔 3 分鐘，之後放棄記一筆。
+            //   放在這支獨立計時器上：看門狗本身靠三星的動作窗口在跳，三星沒回來它也不會跳（08-25 同一個死結）。
+            //   舊的 sdk_rebind 救不到這種：SamsungSensors.connected 是「曾經連上」，斷線不清（澄體檢 F18）。
+            if (hardReconnectAt > 0 && !hardPending) {
+                val sinceRetry = if (hardSdkRetryAt > 0) now - hardSdkRetryAt else Long.MAX_VALUE
+                when (HrRefreshPolicy.checkSdkAfterHard(now - hardReconnectAt, lastMotionAt > hardReconnectAt, hardSdkRetries, sinceRetry)) {
+                    HrRefreshPolicy.SdkCheck.BACK -> {
+                        // 12-02 複查：記一筆「三星回來了」—— stop()＋rebind() 這條路之前沒在錶上跑過，第一次要看得到它真的接回來
+                        write("hr_hard_reconnect") {
+                            put("phase", "sdk_back"); put("after_s", (lastMotionAt - hardReconnectAt) / 1000); put("retries", hardSdkRetries)
+                        }
+                        hardReconnectAt = 0L
+                    }
+                    HrRefreshPolicy.SdkCheck.RETRY -> {
+                        hardSdkRetries++; hardSdkRetryAt = now
+                        val r = runCatching { samsung.rebind() }.getOrElse { "rebind_failed: ${it.toString().take(120)}" }
+                        Log.w(TAG, "❤ 徹底重連後三星動作 ${(now - hardReconnectAt) / 1000} 秒沒回來 —— 再 rebind 第 $hardSdkRetries 次：$r")
+                        write("hr_hard_reconnect") { put("phase", "sdk_retry"); put("n", hardSdkRetries); put("sdk", r) }
+                    }
+                    HrRefreshPolicy.SdkCheck.GIVE_UP -> {
+                        hardReconnectAt = 0L
+                        hardSdkGaveUp = true   // 12-02 複查：舊的 sdk_stall 也先停；遠端 restart_collector 改成 rebind
+                        Log.e(TAG, "❤ 徹底重連後三星一直沒回來（補連 $hardSdkRetries 次）—— 不再自動試（sdk_stall 也停）。" +
+                            "等人：電腦經藍牙下 restart_collector（會重 bind 三星）、adb_on 開回無線偵錯；或請她點開 App／重開錶")
+                        write("hr_hard_reconnect") { put("phase", "sdk_gave_up"); put("retries", hardSdkRetries) }
+                    }
+                    HrRefreshPolicy.SdkCheck.WAIT -> Unit
+                }
+            }
+            runCatching { wifiStuckTick(now) }   // code106：Wi-Fi 開著卻掃不到（11-08 01:31～01:53 掃 51 次全失敗）
+            sdkGuard.postDelayed(this, 60_000L)   // code104：一直看（code103 連上就停，停擺就沒人管）
+        }
+    }
+    private var sdkRebindOkWritten = false
+    private var lastStallKickAt = 0L
+    private var stallKicks = 0
+
+    // ── 11-08 code105：計步器＋走路＋忘了帶手機（判斷在 WalkPolicy，純函式有測試）──────────
+    //   ① 11-08 00:48～01:01 走路回家，motion 500～700、心率都有，錶面 STEP_COUNT 一直是 0。
+    //      我們自己聽 TYPE_STEP_COUNTER：連續 5 分鐘像走路卻一步都沒動 → step_stall＋重註冊（30 分鐘最多一次）。
+    
+    private val sensorMgr by lazy { getSystemService(android.hardware.SensorManager::class.java) }
+    private var stepTotal = -1L
+    private var stepAt = 0L
+    private var stepAtStreakStart = -1L
+    private var walkStreak = 0
+    private val recentWalk = ArrayDeque<Boolean>()
+    private var lastStepReregAt = 0L
+    private var stepStalls = 0
+    private var stepRegistered = false
+    private var phoneNearby: Boolean? = null
+    private var phoneAwaySince = 0L
+    private var phoneAlerted = false
+    private var phoneAlerts = 0
+
+    private val stepListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            stepTotal = e.values[0].toLong(); stepAt = System.currentTimeMillis()
+        }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
+    }
+
+    private fun stepSensor() = sensorMgr.getDefaultSensor(android.hardware.Sensor.TYPE_STEP_COUNTER)
+    private fun stepPermitted() =
+        checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun registerSteps(): Boolean {
+        val s = stepSensor() ?: run { Log.w(TAG, "🚶 這支錶沒有 TYPE_STEP_COUNTER"); return false }
+        stepRegistered = sensorMgr.registerListener(stepListener, s, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        Log.i(TAG, "🚶 計步器註冊=${stepRegistered}（權限=${stepPermitted()}）")
+        return stepRegistered
+    }
+
+    private fun walkTick(activity: Double, still: Double) {
+        val now = System.currentTimeMillis()
+        val walking = WalkPolicy.isWalkingMinute(activity, still)
+        recentWalk.addLast(walking); while (recentWalk.size > 3) recentWalk.removeFirst()
+        if (walking) { if (walkStreak == 0) stepAtStreakStart = stepTotal; walkStreak++ } else walkStreak = 0
+        val delta = if (stepAtStreakStart < 0 || stepTotal < 0) 0L else stepTotal - stepAtStreakStart
+        val stall = WalkPolicy.isStepStall(walkStreak, delta, stepSensor() != null, stepPermitted())
+        val since = if (lastStepReregAt > 0) now - lastStepReregAt else Long.MAX_VALUE
+        if (WalkPolicy.shouldReregister(stall, since)) {
+            lastStepReregAt = now; stepStalls++
+            Log.w(TAG, "🚶 走了 $walkStreak 分鐘計步器沒動（step_total=$stepTotal）—— 重註冊")
+            write("step_stall") {
+                put("walk_min", walkStreak); put("step_total", stepTotal)
+                put("step_age_s", if (stepAt > 0) (now - stepAt) / 1000 else -1); put("n", stepStalls)
+            }
+            runCatching { sensorMgr.unregisterListener(stepListener) }
+            runCatching { registerSteps() }
+        }
+        runCatching { phoneLeftCheck() }
+    }
+
+    // ── 11-08 code106：Wi-Fi 卡住（判斷在 WifiStuckPolicy，純函式有測試）──
+    private var wifiSeenAt = 0L
+    private var wifiCycles = 0
+    private var wifiLastCycleAt = 0L
+    private var wifiNotified = false
+    private var wifiStuckEpisodes = 0
+
+    private fun wifiStuckTick(now: Long) {
+        if (onWifi()) {
+            if (wifiCycles > 0 || wifiNotified) write("wifi_stuck") { put("ok", true); put("cycles", wifiCycles); put("notified", wifiNotified) }
+            wifiSeenAt = now; wifiCycles = 0; wifiNotified = false; wifiLastCycleAt = 0L
+            return
+        }
+        val radioOn = runCatching { getSystemService(android.net.wifi.WifiManager::class.java).isWifiEnabled }.getOrDefault(false)
+        val noWifiFor = now - (if (wifiSeenAt > 0) wifiSeenAt else sdkStartAt)
+        val stuck = WifiStuckPolicy.isStuck(radioOn, WifiKeeper.remembered(this), false, noWifiFor)
+        val (_, charging) = battery()
+        val since = if (wifiLastCycleAt > 0) now - wifiLastCycleAt else Long.MAX_VALUE
+        when (WifiStuckPolicy.decide(stuck, charging, wifiCycles, since, wifiNotified)) {
+            WifiStuckPolicy.Act.CYCLE -> {
+                if (wifiCycles == 0) wifiStuckEpisodes++
+                wifiCycles++; wifiLastCycleAt = now
+                Log.w(TAG, "📶 Wi-Fi 開著卻 ${noWifiFor / 60000} 分鐘沒連上 —— 放掉再要（第 $wifiCycles 次）")
+                write("wifi_stuck") { put("act", "cycle"); put("n", wifiCycles); put("no_wifi_min", noWifiFor / 60000) }
+                WifiKeeper.pauseForBluetooth(this, WifiStuckPolicy.CYCLE_PAUSE_MS)
+            }
+            WifiStuckPolicy.Act.NOTIFY -> {
+                if (wifiCycles == 0) wifiStuckEpisodes++
+                wifiNotified = true
+                Log.w(TAG, "📶 Wi-Fi ${noWifiFor / 60000} 分鐘沒連上（充電中＝${charging}）—— 安靜通知她")
+                write("wifi_stuck") { put("act", "notify"); put("charging", charging); put("no_wifi_min", noWifiFor / 60000) }
+                notifyWifiStuck(noWifiFor)
+            }
+            WifiStuckPolicy.Act.NONE -> Unit
+        }
+    }
+
+    private fun notifyWifiStuck(noWifiFor: Long) = runCatching {
+        val nm = getSystemService(NotificationManager::class.java)
+        
+        nm.createNotificationChannel(NotificationChannel("wifi_stuck", "Wi-Fi 卡住", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 7106,
+            Intent(android.provider.Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(7106, androidx.core.app.NotificationCompat.Builder(this, "wifi_stuck")
+            .setSmallIcon(R.drawable.ic_bridge)
+            .setContentTitle("📶 Wi-Fi 好像卡住了")
+            .setContentText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或公司，把 Wi-Fi 關掉再打開。")
+            .setStyle(androidx.core.app.NotificationCompat.BigTextStyle()
+                .bigText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或公司，把 Wi-Fi 關掉再打開一次就會好（11-08 那次就是這樣好的）。點這裡直接到 Wi-Fi 設定。"))
+            .setContentIntent(open).setAutoCancel(true).setSilent(true).build())
+    }
+
+    private fun onWifi(): Boolean = runCatching {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }.getOrDefault(false)
+
+    private fun phoneLeftCheck() {
+        // isNearby＝藍牙直連。Ultra 2 是 LTE 版，走雲端也可能顯示「連著」→ 只認 nearby。
+        com.google.android.gms.wearable.Wearable.getNodeClient(this).connectedNodes.addOnSuccessListener { nodes ->
+            val now = System.currentTimeMillis()
+            val near = nodes.any { it.isNearby }
+            phoneNearby = near
+            if (near) { phoneAwaySince = 0L; phoneAlerted = false; return@addOnSuccessListener }
+            if (phoneAwaySince == 0L) phoneAwaySince = now
+            val (_, charging) = battery()
+            val worn = wearState(charging) != ONBODY_OFF
+            val away = now - phoneAwaySince
+            if (WalkPolicy.shouldAlertPhoneLeft(away, recentWalk.count { it }, onWifi(), worn, charging, phoneAlerted)) {
+                phoneAlerted = true; phoneAlerts++
+                alertPhoneLeft(away)
+            }
+        }
+    }
+
+    private fun alertPhoneLeft(awayMs: Long) {
+        Log.w(TAG, "📱 手機沒帶？藍牙斷了 ${awayMs / 1000} 秒、在走路、沒連 Wi-Fi")
+        write("phone_left") { put("away_s", awayMs / 1000); put("walk3", recentWalk.count { it }) }
+        runCatching {   // 強震，走鬧鐘類別（勿擾不擋，Buzzer.kt 08-17 教訓）
+            val vib = getSystemService(android.os.VibratorManager::class.java).defaultVibrator
+            vib.vibrate(android.os.VibrationEffect.createWaveform(SayPolicy.WAKE_PATTERN, -1),
+                android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_ALARM).build())
+        }
+        runCatching {   // 跟「小橘說」同一張卡；wake=true 讓安靜模式也照樣亮
+            startActivity(Intent(this, SayCardActivity::class.java)
+                .putExtra("text", "📱 手機沒帶？\n錶跟手機斷線 ${awayMs / 60000} 分鐘了")
+                .putExtra("spoken", false).putExtra("ask", false).putExtra("wake", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }.onFailure { Log.w(TAG, "📱 卡片開不了", it) }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        runCatching { sensorMgr.unregisterListener(stepListener) }
+        sdkGuard.removeCallbacksAndMessages(null)   // 12-02：也會取消還沒做的徹底重連第二步
+        releaseHardWake()
+        if (live === this) live = null
+        write("service_stop") { put("hr_count", hrCount) }
+        JsonlBuffer.flush()   // 10-28：服務停之前把攢著的寫完
+        runCatching {
+            measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, callback)
+        }
+        samsung.stop()
+        motion.stop()
+        env.stop()
+        SamsungSensors.onRecord = null
+        SamsungSensors.onTemp = null
+        SamsungSensors.probeStatus = null
+        runCatching { unregisterReceiver(recControl) }
+        recorder.stop()
+        runCatching { sendPool.shutdownNow() }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ── 常駐通知 ────────────────────────────────────────────────
+    // 這個不是裝飾。系統就是看到它才知道「這個 app 在做正事」，
+    // 才不會在螢幕暗掉時把它凍結。拿掉它整支服務就失去意義。
+    private fun notification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "生理資料收集",
+                    NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val tap = PendingIntent.getActivity(
+            
+            // 改成紫色麥克風，點一下就「跟小橘說」——錶面上直接叫小橘的按鈕。拿不掉：拿掉系統會凍住收集。
+            this, 0, Intent(this, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = androidx.core.app.NotificationCompat.Builder(this, CHANNEL)
+            .setContentTitle("小橘在收資料")
+            .setContentText("心率、皮膚溫度、心跳間隔")
+            .setSmallIcon(R.drawable.ic_talk)
+            .setContentIntent(tap)
+            .setOngoing(true)
+            // ★ 這一行是關鍵。Wear OS 看到 CATEGORY_WORKOUT 才知道
+            //   「這是健康量測，別在螢幕暗掉時凍結它」。
+            //   一般的通知沒有這個待遇（2026-08-13 實測：光是前景服務會被凍）。
+            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_WORKOUT)
+            .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
+
+        // 再向系統註冊成「進行中的活動」——這是 Wear OS 專屬的東西，
+        
+        androidx.wear.ongoing.OngoingActivity.Builder(this, NOTIF_ID, builder)
+            
+            // 要換回紫色麥克風：改回 R.drawable.ic_talk。
+            .setStaticIcon(R.drawable.ic_blank)
+            .setTouchIntent(tap)
+            .setStatus(
+                androidx.wear.ongoing.Status.Builder()
+                    .addTemplate("收集生理資料中").build()
+            )
+            .build()
+            .apply(this)
+
+        return builder.build()
+    }
+
+    companion object {
+        /** 正在跑的那一個（Diag.kt 讀狀態用）；沒在跑＝null。 */
+        @Volatile var live: CollectorService? = null
+
+        /** 一次醒來最多送幾塊。4 × 180 KB ≈ 720 KB，藍牙吃得消。 */
+        private const val SEND_CHUNKS_PER_WAKE = 4
+
+        /** 平常多久記一筆心率。 */
+        private const val HR_EVERY_MS = 60_000L
+        /** 跟上一筆差幾下就算「有事」，立刻記。靜息時分鐘間的正常起伏約 2–5 下。 */
+        private const val HR_JUMP_BPM = 10
+        /** 就算一直在跳，也最快五秒一筆 —— 免得運動時又變回一秒一筆。 */
+        private const val HR_JUMP_MIN_GAP_MS = 5_000L
+
+        const val TAG = "WatchBridge"
+
+        const val ONBODY_ON = "on"
+        const val ONBODY_OFF = "off"
+        const val ONBODY_UNKNOWN = "unknown"
+
+        /** 裝置沒在講話，但脈搏還在 —— **比 unknown 強得多，比 on 弱**。 */
+        const val ONBODY_INFERRED_ON = "inferred_on"
+
+        
+        const val PULSE_FRESH_MS = 25 * 60_000L
+
+        /**
+         * 「在不在手上」的判斷多久算過期。
+         *
+         * 15 分鐘。availability 事件是狀態改變時才送，不是定期送 ——
+         * 所以久沒更新有兩種可能：狀態真的沒變，或者**那條通道死了**。
+         * 分不出來的時候要說「不知道」，不能沿用一個很舊的判斷。
+         */
+        // ⚠ 2026-08-17 從 15 分鐘改成 60 分鐘，而且加上「心跳也會刷新」。
+        //
+        //   15 分鐘 + 只靠 availability 刷新的組合是錯的：
+        //   availability 只在狀態改變時才發，穩定戴著好幾小時不會有任何事件，
+        //   於是時鐘走完就宣告 unknown。實測 83.8% 的一天都變成「不知道」。
+        //
+        //   現在有兩個東西會刷新：availability 事件、**以及量到有效心跳**。
+        //   所以「過期」的真正意思變成：
+        //   **一小時內既沒有狀態變化、也完全量不到脈搏** —— 那才真的該說不知道。
+        const val ONBODY_STALE_MS = 60 * 60_000L
+
+        /**
+         * availability 說「沒戴」之後，**無條件相信它多久**。
+         *
+         * 之所以不是 ONBODY_STALE_MS 那個一小時：實測發現 OFF_BODY 會準時發，
+         * 但**戴回來時對應的 AVAILABLE 不會發**（08-25 實測，只發 ACQUIRING）。
+         * 一小時的信任期等於「脫下來一次就聾一小時」。
+         */
+        const val ONBODY_OFF_TRUST_MS = 3 * 60_000L
+
+        /** 兩次「踢感測器」之間至少隔多久。避免它一直在重啟反而收不到資料。 */
+        /**
+         * 心率斷多久算「感測器死了」。
+         *
+         * ## ⚠ 2026-08-26 大幅調高：4 分鐘 → 15 分鐘
+         *
+         * 第一版寫「三星正常是每秒一筆，斷 4 分鐘一定不對」——**那句話是錯的。**
+         * 三星確實在有互動時每秒一筆，但安靜下來之後會退回**每 10 分鐘量一次**。
+         *
+         * 九天資料的空檔分佈，每一天都長一樣：
+         * ```
+         *   中位數     1~4 秒
+         *   90 百分位  58~391 秒
+         *   99 百分位  **585~610 秒**   ← 每一天都卡在 600 秒
+         * ```
+         * **600 秒不是故障，是三星的省電量測週期。**
+         *
+         * 而我用 4 分鐘當門檻的後果，08-26 凌晨那 2.5 小時全都記下來了：
+         * 踢了 18 次，而**每一次「斷掉的秒數 + 踢完再等的秒數」都等於 ~600 秒**：
+         * ```
+         *   斷 244 + 等 229 = 473
+         *   斷 253 + 等 170 = 423
+         *   斷 254 + 等 343 = 597
+         *   斷 554 + 等  47 = 601
+         *   斷 561 + 等  44 = 605      中位數 589 秒
+         * ```
+         * **踢不踢，心率都在第 10 分鐘回來。那 18 次全是白踢。**
+         * 代價是耗電從平常的每小時 2.4~3.4% 變成 **7.1%** —— 續航從 30~40 小時掉到 14 小時。
+         *
+         * 這是「把正常行為當成故障」的教科書案例：
+         * **下門檻之前要先量那件事本來長什麼樣子。** 我沒量就寫了一句「一定不對」。
+         *
+         * 15 分鐘 = 自然週期 600 秒 + 一半的餘裕。重裝後感測器真的死掉那種
+         * （08-25 實測連續 12 分鐘零資料、而且 pulse_age=-1 代表根本沒醒過）照樣抓得到。
+         */
+        const val SENSOR_DEAD_MS = 15 * 60_000L
+
+        /**
+         * 一般情況下兩次踢之間的間隔。
+         * 同樣 08-26 調高：真的死掉的話 15 分鐘踢一次夠了，
+         * **踢得密不會讓它活過來，只會讓電更快沒。**
+         */
+        const val KICK_COOLDOWN_MS = 15 * 60_000L
+
+        /**
+         * 溫度多久沒更新就主動去要一筆。
+         * 設 5 分鐘：比 CONTINUOUS 的自然間隔（中位 8~52 分）短，
+         * 但又不會在它剛送完一批之後馬上又去吵它。
+         */
+        const val TEMP_ASK_AFTER_MS = 5 * 60_000L
+
+        /**
+         * 兩次主動要溫度之間至少隔多久。
+         * ⚠ on-demand 會霸佔感測器（08-12 血氧那次把連續型全餓死），
+         * 所以寧可少要幾次。
+         */
+        const val TEMP_ASK_COOLDOWN_MS = 5 * 60_000L
+
+        /** 裝置明確說沒戴時的間隔 —— 多半真的沒戴，不用一直踢。 */
+        const val KICK_COOLDOWN_OFF_MS = 20 * 60_000L
+
+        /**
+         * 溫度多久之內算數。
+         *
+         * ⚠ 2026-08-26 從 10 分鐘放寬到 45 分鐘。原本那句「10 分鐘是實測的正常間隔上限」
+         * **又是我沒量就寫的**。真的量了之後：戴著時的批次空檔中位數 8~52 分鐘、
+         * 90 百分位約一小時。10 分鐘的窗只涵蓋得到少數情況。
+         *
+         * 45 分鐘會用到比較舊的溫度，但它現在只當**否決票** ——
+         * 而「45 分鐘前明顯不在手上」本身就是很強的證據，不會因為舊而變假。
+         */
+        const val TEMP_FRESH_MS = 45 * 60_000L
+
+        
+        const val DELTA_WORN = 0.15
+
+        
+        const val DELTA_OFF = -1.5
+
+        
+        const val AFTER_CHARGE_BLIND_MS = 15 * 60_000L
+        private const val CHANNEL = "collector"
+        private const val NOTIF_ID = 1
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, CollectorService::class.java))
+        }
+
+        /** 12-02 複查：adb 演練心率「徹底重連」（見 recControl 與 startHardReconnect）。 */
+        const val ACTION_HR_HARD_DRILL = "com.example.watchbridge.HR_HARD_DRILL"
+
+        // ── 12-02 silent-3（b）：Diag hard_restart 用 ──
+        const val ACTION_RESTARTED = "com.example.watchbridge.HARD_RESTARTED"
+        private const val RESTART_REQ = 7120
+        /** 先讓 Diag 把回覆送出去，再結束行程。 */
+        const val HARD_RESTART_KILL_MS = 3_000L
+        /** 鬧鐘在結束行程**之後**才響，確保響的時候叫起來的是新行程。 */
+        const val HARD_RESTART_ALARM_MS = 8_000L
+
+        /**
+         * 排一個鬧鐘把本服務叫回來（PendingIntent 直接開前景服務）。
+         * 有精確鬧鐘權限（Manifest 有 SCHEDULE_EXACT_ALARM／USE_EXACT_ALARM）就用精確的 —— 精確鬧鐘響時系統允許背景開前景服務；
+         * 沒有就退回 setAndAllowWhileIdle（可能晚到，也可能被背景限制擋；那時靠 START_STICKY 與 SendAlarm）。
+         * 回 true＝排上了精確鬧鐘。
+         */
+        fun scheduleRestart(ctx: Context, delayMs: Long): Boolean = runCatching {
+            val am = ctx.getSystemService(android.app.AlarmManager::class.java)
+            val pi = PendingIntent.getForegroundService(
+                ctx, RESTART_REQ,
+                Intent(ctx, CollectorService::class.java).setAction(ACTION_RESTARTED),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val at = System.currentTimeMillis() + delayMs
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                true
+            } else {
+                am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                false
+            }
+        }.getOrElse { Log.e(TAG, "hard_restart 排不了鬧鐘", it); false }
+    }
+}
+
+/**
+ * 10-28 code67 寫檔緩衝：以前每一筆紀錄都「開檔→寫一行→關檔」，一分鐘 70 多次（心率 IBI 一筆一筆來）。
+ * 現在攢著，15 秒或 16 KB 寫一次；傳送（WearSender.sendOnce）與服務停止前一定先 flush，送出去的永遠是完整的。
+ * 代價：app 被殺的那一刻最多丟 15 秒資料；換到的是少幾千次 flash 寫入與 CPU 喚醒。
+ */
+object JsonlBuffer {
+    private val buf = StringBuilder()
+    private var file: java.io.File? = null
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = Runnable { flush() }
+    private var pending = false   // 計時器排了就不再重設（00:45 事故：每筆都重設，心率一兩秒一筆，永遠等不到 15 秒）
+
+    @Synchronized
+    fun append(f: java.io.File, line: String) {
+        if (file != null && file != f) flushLocked()   // 跨日換檔：先把前一天的寫完
+        file = f
+        buf.append(line).append(10.toChar())
+        if (buf.length > 16_000) flushLocked()
+        else if (!pending) { pending = true; h.postDelayed(tick, 15_000) }
+    }
+
+    @Synchronized
+    fun flush() = flushLocked()
+
+    private fun flushLocked() {
+        pending = false; h.removeCallbacks(tick)
+        val f = file ?: return
+        if (buf.isEmpty()) return
+        runCatching { f.appendText(buf.toString()) }.onFailure { android.util.Log.e("WatchBridge", "緩衝寫檔失敗", it) }
+        buf.setLength(0)
+    }
+}
