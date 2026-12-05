@@ -53,7 +53,7 @@
 
     
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <!-- 2026-10-17 跟小橘說：app 自己用 SpeechRecognizer 聽（不開 Google 畫面），要麥克風。
+    <!-- 2026-10-17 跟阿寶說：app 自己用 SpeechRecognizer 聽（不開 Google 畫面），要麥克風。
          裝完用 adb 授：adb shell pm grant com.example.watchbridge android.permission.RECORD_AUDIO -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -79,11 +79,13 @@
          代價：這個權限要手動授予（設定裡找不到就用 adb），恢復原廠要重下。
              adb shell appops set com.example.watchbridge SYSTEM_ALERT_WINDOW allow -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Bluetooth self-update: the phone app sends an APK over the Wearable Data Layer, the system installer asks the user (UpdateService.kt) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
         android:icon="@drawable/ico_bridge"
-        android:label="小橘橋接"
+        android:label="阿寶橋接"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault">
 
@@ -95,7 +97,7 @@
             android:name=".MainActivity"
             android:icon="@drawable/ico_bridge"
             android:exported="true"
-            android:label="小橘橋接"
+            android:label="阿寶橋接"
             android:keepScreenOn="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -143,7 +145,7 @@
             android:name=".TalkActivity"
             android:exported="true"
             android:icon="@drawable/ico_talk"
-            android:label="跟小橘說"
+            android:label="跟阿寶說"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="">
@@ -168,12 +170,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 10-28 code66：小橘說過的話。app 清單也有入口，通知點了也進這頁。 -->
+        <!-- 10-28 code66：阿寶說過的話。app 清單也有入口，通知點了也進這頁。 -->
         <activity
             android:name=".HistoryActivity"
             android:exported="true"
             android:icon="@drawable/ico_history"
-            android:label="小橘說過"
+            android:label="阿寶說過"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="">
@@ -182,15 +184,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 小橘音量（跟小橘說裡那顆 🔊）。只有自己叫得到。 -->
+        <!-- 阿寶音量（跟阿寶說裡那顆 🔊）。只有自己叫得到。 -->
         <activity
             android:name=".VoiceVolumeActivity"
             android:exported="false"
-            android:label="小橘音量"
+            android:label="阿寶音量"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="" />
-        <!-- 小橘說的話那張卡（10-18 改成真正畫面：實體鍵收、捲動原生、不滑掉） -->
+        <!-- 阿寶說的話那張卡（10-18 改成真正畫面：實體鍵收、捲動原生、不滑掉） -->
         <activity
             android:name=".SayCardActivity"
             android:exported="false"
@@ -210,6 +212,15 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/diag" />
             </intent-filter>
         </service>
+        <service
+            android:name=".UpdateService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/apk" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".UpdateResult" android:exported="false" />
         <service
             android:name=".SayService"
             android:exported="true">

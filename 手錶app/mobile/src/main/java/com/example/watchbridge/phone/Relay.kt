@@ -131,7 +131,7 @@ object Relay {
         }
     }
 
-    /** 常駐輪詢：去中轉站拿小橘的話，轉給錶。BridgeServer.onCreate 叫一次即可（重複叫不會開第二條）。 */
+    /** 常駐輪詢：去中轉站拿阿寶的話，轉給錶。BridgeServer.onCreate 叫一次即可（重複叫不會開第二條）。 */
     @Synchronized
     fun start(ctx: Context) {
         if (running) return
@@ -144,7 +144,7 @@ object Relay {
                     runCatching { pollOnce(app) }.onFailure { Log.w(TAG, "中轉站 /say 拿不到：${it.message}") }
                     pushBody(app)   // 每 5 分鐘一份（裡面自己擋）
                 }
-                // 10-19 10:45 量到 60 秒：以前「問之前」就決定睡多久，剛拿到小橘的話也照慢的睡。改成問完再決定。
+                // 10-19 10:45 量到 60 秒：以前「問之前」就決定睡多久，剛拿到阿寶的話也照慢的睡。改成問完再決定。
                 val now = System.currentTimeMillis()
                 val wait = when {
                     now < burstUntil -> BURST_MS
@@ -229,11 +229,11 @@ object Relay {
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) { Log.w(TAG, "改叫手機：通知被關了"); return }
         val ch = "relay_reminder_fallback"
-        nm.createNotificationChannel(android.app.NotificationChannel(ch, "小橘提醒（錶沒收到時）", android.app.NotificationManager.IMPORTANCE_HIGH)
+        nm.createNotificationChannel(android.app.NotificationChannel(ch, "阿寶提醒（錶沒收到時）", android.app.NotificationManager.IMPORTANCE_HIGH)
             .apply { description = "提醒、叫床、看家警報到了但手錶沒連上手機時，改由手機通知；錶連回來還會再送一次" })
         nm.notify(7119 + (id % 5000).toInt(), android.app.Notification.Builder(ctx, ch)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("小橘提醒（錶沒收到）").setContentText(text)
+            .setContentTitle("阿寶提醒（錶沒收到）").setContentText(text)
             .setStyle(android.app.Notification.BigTextStyle().bigText(text))
             .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true).build())

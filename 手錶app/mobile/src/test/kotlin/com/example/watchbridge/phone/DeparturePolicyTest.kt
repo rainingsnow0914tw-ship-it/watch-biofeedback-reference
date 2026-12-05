@@ -11,7 +11,7 @@ import java.util.TimeZone
  * 帶一個參數＝手機情境資料夾（電腦上的 生理資料/手機情境）→ 另外用真資料印出學到的時段。
  */
 object DeparturePolicyTest {
-    val TZ: TimeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
+    val TZ: TimeZone = TimeZone.getTimeZone("Asia/Macau")
     val PFX = listOf("192.168.0.", "192.168.1.")
     const val HOME = "192.168.0."; const val CLINIC = "192.168.1."
 
@@ -32,7 +32,7 @@ object DeparturePolicyTest {
         val P = DeparturePolicy
 
         // ── departures ──
-        case("家→公司 15 分鐘＝一次通勤") {
+        case("家→診所 15 分鐘＝一次通勤") {
             val d = P.departures(trip(5, 16, 20, "192.168.0.X", "192.168.0.X"), PFX)
             check(d.size == 1 && d[0].from == HOME && d[0].to == CLINIC) { d.toString() }
         }
@@ -55,7 +55,7 @@ object DeparturePolicyTest {
             listOf(1, 2, 3, 4).flatMap { trip(it + 1, 0, 20 + it * 5, "192.168.0.X", "192.168.0.X") }
         val now = at(7, 12, 0)
         val slots = P.learn(P.departures(evs.sortedBy { it.t }, PFX), now, TZ)
-        case("學到兩個時段：公司→家（半夜）、家→公司（16 點多）") {
+        case("學到兩個時段：診所→家（半夜）、家→診所（16 點多）") {
             check(slots.size == 2) { slots.toString() }
             val toClinic = slots.first { it.to == CLINIC }
             check(toClinic.days == 5 && toClinic.medianMin == 16 * 60 + 18) { toClinic.toString() }
@@ -89,7 +89,7 @@ object DeparturePolicyTest {
         case("錶脫下放著 → 響") { check(P.shouldRemind(slot, at(8, 16, 10), TZ, HOME, Watch(3, false, true), emptySet()) != null) }
         case("錶資料 2 小時沒更新（不知道）→ 不響") { check(P.shouldRemind(slot, at(8, 16, 10), TZ, HOME, Watch(120, true, false), emptySet()) == null) }
         case("沒有錶資料 → 不響") { check(P.shouldRemind(slot, at(8, 16, 10), TZ, HOME, null, emptySet()) == null) }
-        case("人已經在公司 → 不響") { check(P.shouldRemind(slot, at(8, 16, 10), TZ, CLINIC, charging, emptySet()) == null) }
+        case("人已經在診所 → 不響") { check(P.shouldRemind(slot, at(8, 16, 10), TZ, CLINIC, charging, emptySet()) == null) }
         case("還沒到時間（15:50）→ 不響") { check(P.shouldRemind(slot, at(8, 15, 50), TZ, HOME, charging, emptySet()) == null) }
         case("過了 25 分鐘窗（16:40）→ 不響") { check(P.shouldRemind(slot, at(8, 16, 40), TZ, HOME, charging, emptySet()) == null) }
         case("只在週一三出門的時段，週日不響") {
@@ -109,7 +109,7 @@ object DeparturePolicyTest {
         }.sortedBy { it.t }
         val deps = DeparturePolicy.departures(evs, PFX)
         val now = evs.last().t
-        val name = mapOf(HOME to "家", CLINIC to "公司")
+        val name = mapOf(HOME to "家", CLINIC to "診所")
         println("\n== 真資料：${dir.listFiles()?.size} 天、${evs.size} 筆事件、通勤 ${deps.size} 次")
         deps.forEach { println("   ${DeparturePolicy.dayKey(it.t, TZ)} ${DeparturePolicy.hhmm(DeparturePolicy.minuteOfDay(it.t, TZ))} ${name[it.from]}→${name[it.to]}") }
         val slots = DeparturePolicy.learn(deps, now, TZ)

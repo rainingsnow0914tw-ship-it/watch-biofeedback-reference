@@ -19,8 +19,8 @@ class DealWatcher : NotificationListenerService() {
     private fun handle(sbn: StatusBarNotification) {
         val ex = sbn.notification?.extras ?: return
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        // 測試暗號：電腦用 adb 發一則標題開頭「小橘測試優惠」的通知 → 當成 CTM 驗整條路（CTM 不會配合發測試通知）
-        val pkg = if (sbn.packageName == "com.android.shell" && title.startsWith("小橘測試優惠")) "com.ctm" else (sbn.packageName ?: return)
+        // 測試暗號：電腦用 adb 發一則標題開頭「阿寶測試優惠」的通知 → 當成 CTM 驗整條路（CTM 不會配合發測試通知）
+        val pkg = if (sbn.packageName == "com.android.shell" && title.startsWith("阿寶測試優惠")) "com.ctm" else (sbn.packageName ?: return)
         if (pkg !in WATCHED) return
         val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         val all = "$title $text"
@@ -29,7 +29,7 @@ class DealWatcher : NotificationListenerService() {
         if (!firstTime(this, key)) return
         val who = when (pkg) {
             "com.ctm" -> "CTM"
-            "com.facebook.katana" -> if (all.contains("CTM", true) || all.contains("本地電訊")) "CTM 臉書" else "三星臉書"
+            "com.facebook.katana" -> if (all.contains("CTM", true) || all.contains("澳門電訊")) "CTM 臉書" else "三星臉書"
             else -> "三星"
         }
         val brief = (if (title.isNotBlank()) title else text).take(40)
@@ -50,7 +50,7 @@ class DealWatcher : NotificationListenerService() {
             "com.samsung.ecomm.global",             // Shop Samsung
         )
         private val WATCH_WORDS = listOf("手錶", "手表", "智能錶", "智能手錶", "智慧手錶", "穿戴", "Watch", "watch", "WATCH", "Ultra", "ULTRA", "ultra")
-        private val FB_SOURCE = listOf("CTM", "ctm", "本地電訊", "Samsung", "三星")
+        private val FB_SOURCE = listOf("CTM", "ctm", "澳門電訊", "Samsung", "三星")
 
         fun matches(pkg: String, all: String): Boolean {
             if (WATCH_WORDS.none { all.contains(it) }) return false

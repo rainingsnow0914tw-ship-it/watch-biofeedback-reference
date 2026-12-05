@@ -16,7 +16,7 @@ object VoiceTeachPolicyTest {
         val V = VoiceTeachPolicy.TAG_V
 
         // 開錄：繁體、簡體、有客套、教你／學一下開頭
-        expect("小橘，我在吹頭髮", null, Act.START)
+        expect("阿寶，我在吹頭髮", null, Act.START)
         expect("我在吹头发", null, Act.START)
         expect("记一下我在马桶上滑手机", null, Act.START)
         expect("記一下我在馬桶上滑手機喔", null, Act.START)
@@ -34,7 +34,7 @@ object VoiceTeachPolicyTest {
         // 不理：只講地點／在想
         expect("我在家", null, Act.IGNORE)
         expect("我在家啦", null, Act.IGNORE)
-        expect("小橘，我在公司了", null, Act.IGNORE)
+        expect("阿寶，我在診所了", null, Act.IGNORE)
         expect("我在诊所", null, Act.IGNORE)
         expect("我在路上喔", null, Act.IGNORE)
         expect("我在想晚餐要吃什麼", null, Act.IGNORE)

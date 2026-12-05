@@ -96,7 +96,7 @@ object HealthConnect {
 
         val zone = ZoneId.systemDefault()
         // ⚠ **不要用 ZonedDateTime.toString()。**
-        //   它會吐 `2026-08-23T13:28+08:00[Asia/Hong_Kong]` —— 後面那個方括號是 Java 專有的，
+        //   它會吐 `2026-08-23T13:28+08:00[Asia/Macau]` —— 後面那個方括號是 Java 專有的，
         //   Python 的 datetime.fromisoformat 直接 ValueError。
         //   2026-08-30 第一版就是這樣炸的：Kotlin 那邊看起來很正常，
         //   **壞在跨語言的邊界上**，而邊界永遠是最少人看的地方。

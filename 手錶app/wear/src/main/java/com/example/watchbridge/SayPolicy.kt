@@ -21,6 +21,9 @@ object SayPolicy {
         else -> TEXT_PATTERN
     }
 
+    
+    fun hush(buzz: String) = buzz == "none"
+
     /** 每段開到 255：叫床與出門那組。 */
     fun fullAmplitude(buzz: String, wake: Boolean) = wake || buzz == "strong" || buzz == "remind"
 

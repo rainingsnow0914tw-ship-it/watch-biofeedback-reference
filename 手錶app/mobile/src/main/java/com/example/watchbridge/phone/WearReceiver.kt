@@ -160,7 +160,7 @@ class WearReceiver : WearableListenerService() {
             if (bytes == null) return false
 
             val dir = File(ctx.filesDir, "手錶資料").apply { mkdirs() }
-            // 11-03 換錶（Watch5 Pro → Ultra 2）：兩支錶都裝著手錶小橘，各自照「自己檔案的位移」寫進同一份 $day.jsonl
+            // 11-03 換錶（Watch5 Pro → Ultra 2）：兩支錶都裝著手錶阿寶，各自照「自己檔案的位移」寫進同一份 $day.jsonl
             // → 會互相蓋掉。主錶（名字含 Ultra）寫主檔；其他錶寫 $day_<錶名>.jsonl，電腦照舊只拉主檔。
             val f = File(dir, fileNameFor(ctx, day, item.uri.host.orEmpty()))
 

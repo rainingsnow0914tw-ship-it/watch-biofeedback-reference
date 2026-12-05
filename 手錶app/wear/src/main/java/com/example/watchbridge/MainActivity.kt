@@ -45,7 +45,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val title = TextView(this).apply {
-            text = "小橘・生理資料"
+            text = "阿寶・生理資料"
             textSize = 13f
             setTextColor(Color.parseColor("#4FC4AC"))
             gravity = Gravity.CENTER

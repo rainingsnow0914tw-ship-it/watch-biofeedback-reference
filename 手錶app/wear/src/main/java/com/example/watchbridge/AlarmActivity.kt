@@ -152,7 +152,7 @@ class AlarmActivity : Activity() {
 
         // 讓停的人看到「有效」，不然他會懷疑自己沒敲成功而繼續敲。
         setContentView(TextView(this).apply {
-            text = "已停止\n已通知朋友"
+            text = "已停止\n已通知家人"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.BLACK)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)

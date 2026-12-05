@@ -21,7 +21,7 @@ import java.util.Locale
 import org.json.JSONObject
 
 
-private const val OUTFITS = 5   // 錶上小橘的衣服套數（res/drawable-nodpi 的 abao_、abao2_～abao5_）
+private const val OUTFITS = 5   // 錶上阿寶的衣服套數（res/drawable-nodpi 的 abao_、abao2_～abao5_）
 
 class TalkActivity : Activity() {
 
@@ -38,7 +38,7 @@ class TalkActivity : Activity() {
         // 收音畫面開著的時候螢幕不准熄；畫面關掉（送出、收起）旗子就跟著消失，不會害錶一直亮。
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         status = TextView(this).apply {
-            text = "跟小橘說…"
+            text = "跟阿寶說…"
             textSize = 16f
             setTextColor(Color.parseColor("#C9B6F2"))
             gravity = Gravity.CENTER
@@ -46,7 +46,7 @@ class TalkActivity : Activity() {
         }
         
         val volumeBtn = android.widget.Button(this).apply {
-            text = "🔊 小橘音量"
+            text = "🔊 阿寶音量"
             textSize = 12f
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.parseColor("#9B6DD6"))
@@ -161,7 +161,7 @@ class TalkActivity : Activity() {
     private lateinit var face: android.widget.ImageView
     // 11-29 衣櫥：澄畫了五套（abao_*.png 是第 1 套薰衣草毛衣；abao2_～abao5_*.webp 是第 2～5 套），每套同樣六個姿勢。
     
-    // 照本地日期每天換一套、同一天不變。找不到某一格就用第 1 套的，不會空白。
+    // 照澳門日期每天換一套、同一天不變。找不到某一格就用第 1 套的，不會空白。
     private var fListen = R.drawable.abao_listen
     private var fBlink = R.drawable.abao_blink
     private var fNod = R.drawable.abao_nod
@@ -175,7 +175,7 @@ class TalkActivity : Activity() {
     private val fPurr = R.drawable.abao_t_purr
     private var outfit = 1
     private fun pickOutfit() {
-        val day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Hong_Kong")).toEpochDay()
+        val day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Macau")).toEpochDay()
         outfit = (day % OUTFITS).toInt() + 1
         if (outfit == 1) return
         fun id(pose: String, fallback: Int): Int =
@@ -195,7 +195,7 @@ class TalkActivity : Activity() {
         }
     }
     
-    //   我們可以隨機靈動一點嘛。那有時候會講十幾秒、二十秒都有了。」（手錶小橘也建議中間插一個思考的動作）
+    //   我們可以隨機靈動一點嘛。那有時候會講十幾秒、二十秒都有了。」（手錶阿寶也建議中間插一個思考的動作）
     
     private var lastAct = ""
     private fun flash(res: Int, ms: Long, dy: Float = 0f, rot: Float = 0f) {
@@ -359,7 +359,7 @@ class TalkActivity : Activity() {
     }
 
     private fun listenInApp(intent: Intent) {
-        Speaker.stop()   // 小橘還在唸就先閉嘴，不然麥克風會把喇叭錄進去
+        Speaker.stop()   // 阿寶還在唸就先閉嘴，不然麥克風會把喇叭錄進去
         status.text = "準備中…"
         listenIntent = intent
         afterResults = false; quietContinues = 0   // 12-02：重新開始聽（第一次按、或沒字時的重試），不是段落之間
@@ -624,7 +624,7 @@ class TalkActivity : Activity() {
     private fun sendToAbao(text: String) {
         done = true
         runCatching { VoiceTeach.onSaid(applicationContext, text) }   // 11-07 用講的教動作：錶自己開／停 50Hz 錄音
-        status.text = "「$text」\n送給小橘…"
+        status.text = "「$text」\n送給阿寶…"
         Thread {
             val payload = JSONObject().put("t", System.currentTimeMillis()).put("text", text).toString()
                 .toByteArray(Charsets.UTF_8)
@@ -640,7 +640,7 @@ class TalkActivity : Activity() {
             TalkLog.record(applicationContext, if (sent > 0) "送出" else "送不出去", JSONObject().put("nodes", sent).put("text_len", text.length))
             runOnUiThread {
                 if (sent > 0) {
-                    status.text = "送出了，等小橘回"
+                    status.text = "送出了，等阿寶回"
                     runCatching { setFace(fDone) }   // 11-29：收到了，笑一個
                     buzz(60)
                 } else {
@@ -750,7 +750,7 @@ object Ears {
     const val IDLE_MS = 120_000L
 }
 
-/** 小橘聲音大小。存 SharedPreferences，SayService 唸的時候讀。 */
+/** 阿寶聲音大小。存 SharedPreferences，SayService 唸的時候讀。 */
 object VoicePrefs {
     private const val FILE = "abao_voice"
     private const val KEY = "volume"   // 0.2 ～ 1.0，鬧鐘音軌的比例
@@ -817,7 +817,7 @@ class VoiceVolumeActivity : Activity() {
                 orientation = android.widget.LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(30, 40, 30, 50)
                 addView(TextView(this@VoiceVolumeActivity).apply {
-                    text = "🔊 小橘音量"; textSize = 14f; setTextColor(Color.parseColor("#C9B6F2")); gravity = Gravity.CENTER
+                    text = "🔊 阿寶音量"; textSize = 14f; setTextColor(Color.parseColor("#C9B6F2")); gravity = Gravity.CENTER
                 })
                 addView(row)
                 addView(btn("試聽") { VoicePrefs.set(this@VoiceVolumeActivity, v); Speaker.speak(this@VoiceVolumeActivity, "妳，這樣的音量可以嗎？", src = "試聽") },
@@ -873,13 +873,14 @@ class SayService : WearableListenerService() {
         if (text.isBlank()) return
         CardLog.add(this, text, ask)   // 10-28 code66：每張卡留底，滑掉了也找得回來
         val willSpeak = VoicePrefs.shouldSpeak(this, speakRequested, wake)
-        Log.i(TAG, "小橘說（speak=$speakRequested wake=$wake → ${if (willSpeak) "唸" else "只給字"}）：$text")
+        Log.i(TAG, "阿寶說（speak=$speakRequested wake=$wake → ${if (willSpeak) "唸" else "只給字"}）：$text")
         // 12-02 critic-4（工程日誌 11-21：錶從不回報這句唸了沒）：每句一筆 TalkLog「唸話」，電腦端 手錶橋接/<日>.jsonl 看得到。
         //   只給字的在這裡記、附原因；要唸的由 Speaker 等引擎真的開口（或失敗）再記。不記內容，只記長度。
         if (!willSpeak) TalkLog.record(this, "唸話", JSONObject().put("result", "只給字")
             .put("why", VoicePrefs.textOnlyWhy(this, speakRequested, wake) ?: "不明")
             .put("src", "say").put("wake", wake).put("buzz", buzz).put("text_len", text.length))
-        runCatching {
+        val hush = SayPolicy.hush(buzz) && !wake   // 12-06 安靜卡：不震、不發通知、不點亮
+        if (!hush) runCatching {
             
             val pattern = SayPolicy.pattern(buzz, wake, willSpeak)
             val vib = getSystemService(Vibrator::class.java)
@@ -893,7 +894,7 @@ class SayService : WearableListenerService() {
                 android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_ALARM).build())
             else vib.vibrate(effect)
         }
-        notify(text)
+        if (!hush) notify(text)
         
         // 照 AlarmOverlay 的做法：覆蓋視窗＋喚醒鎖把螢幕點亮，字放大。
         
@@ -901,7 +902,7 @@ class SayService : WearableListenerService() {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         runCatching {
             startActivity(Intent(this, SayCardActivity::class.java)
-                .putExtra("text", text).putExtra("spoken", willSpeak).putExtra("ask", ask).putExtra("wake", wake).putExtra("remind", buzz == "remind")
+                .putExtra("text", text).putExtra("spoken", willSpeak).putExtra("ask", ask).putExtra("wake", wake).putExtra("remind", buzz == "remind").putExtra("hush", hush)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }.onFailure { Log.w(TAG, "開不了卡片畫面，通知還在", it) }
         if (willSpeak) main.postDelayed({ speak(text, wake) }, SPEAK_DELAY_MS)
@@ -913,22 +914,22 @@ class SayService : WearableListenerService() {
         // 12-02 critic-4（工程日誌 11-21 20:4x）：舊頻道 abao_say 沒關聲音 → 錶切到「聲音」模式時每則都多響一聲系統提示音
         
         
-        //   刪舊頻道時，通知列上舊頻道那幾張會一起消失；字都還在「小橘說過的話」（CardLog／HistoryActivity）。
+        //   刪舊頻道時，通知列上舊頻道那幾張會一起消失；字都還在「阿寶說過的話」（CardLog／HistoryActivity）。
         runCatching { if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL) }
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "小橘說", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "小橘透過電腦→手機→手錶講的話；沒聽清楚可以在這裡看字"
+            NotificationChannel(CHANNEL, "阿寶說", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "阿寶透過電腦→手機→手錶講的話；沒聽清楚可以在這裡看字"
                 setSound(null, null)   // 12-02：不要系統提示音
             }
         )
         val n = androidx.core.app.NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_bridge)
-            .setContentTitle("小橘")
+            .setContentTitle("阿寶")
             .setContentText(text)
             .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
-            // 10-28 code66：點通知 → 「小橘說過的話」清單（再點那張就回到有按鍵的卡）
+            // 10-28 code66：點通知 → 「阿寶說過的話」清單（再點那張就回到有按鍵的卡）
             .setContentIntent(android.app.PendingIntent.getActivity(this, 7, Intent(this, HistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE))
             .build()
@@ -958,9 +959,10 @@ class SayCardActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        setShowWhenLocked(true); setTurnScreenOn(true)
+        val hush = intent.getBooleanExtra("hush", false)   
+        setShowWhenLocked(true); setTurnScreenOn(!hush)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-            android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            (if (hush) 0 else android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON))
         show(intent)
     }
 
@@ -984,10 +986,10 @@ class SayCardActivity : Activity() {
         val quietNow = !intent.getBooleanExtra("wake", false) && (VoicePrefs.quiet(this) || VoicePrefs.systemQuiet(this))
         
         val palettes = listOf(
-            Triple("💜 小橘", intArrayOf(Color.parseColor("#2A1B4D"), Color.parseColor("#0B0F1E")), "#C9B6F2"),   // 紫夜
-            Triple("🌿 小橘", intArrayOf(Color.parseColor("#0F3D3A"), Color.parseColor("#06161A")), "#9FE3D1"),   // 青晨
-            Triple("🌸 小橘", intArrayOf(Color.parseColor("#4A1F3A"), Color.parseColor("#1A0A14")), "#F4B6D2"),   // 玫瑰
-            Triple("🌙 小橘", intArrayOf(Color.parseColor("#4A3A12"), Color.parseColor("#1A1406")), "#F1D98A"),   // 金黃
+            Triple("💜 阿寶", intArrayOf(Color.parseColor("#2A1B4D"), Color.parseColor("#0B0F1E")), "#C9B6F2"),   // 紫夜
+            Triple("🌿 阿寶", intArrayOf(Color.parseColor("#0F3D3A"), Color.parseColor("#06161A")), "#9FE3D1"),   // 青晨
+            Triple("🌸 阿寶", intArrayOf(Color.parseColor("#4A1F3A"), Color.parseColor("#1A0A14")), "#F4B6D2"),   // 玫瑰
+            Triple("🌙 阿寶", intArrayOf(Color.parseColor("#4A3A12"), Color.parseColor("#1A1406")), "#F1D98A"),   // 金黃
         )
         val (title, colors, accent) = palettes[((System.currentTimeMillis() / 60_000L) % palettes.size).toInt()]
         val bg = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, colors)
@@ -1001,13 +1003,13 @@ class SayCardActivity : Activity() {
                 textSize = 14f; setTextColor(accentC); gravity = android.view.Gravity.CENTER; setPadding(0, 0, 0, 8)
             })
             
-            addView(pill("🎤 回小橘", accentC, Color.BLACK, 14f).apply {
+            addView(pill("🎤 回阿寶", accentC, Color.BLACK, 14f).apply {
                 setOnClickListener {
                     Speaker.stop()   
                     runCatching {
                         startActivity(Intent(this@SayCardActivity, TalkActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-                    }.onFailure { Log.w(TAG, "開不了跟小橘說", it) }
+                    }.onFailure { Log.w(TAG, "開不了跟阿寶說", it) }
                     finish()
                 }
             }, android.widget.LinearLayout.LayoutParams(
@@ -1061,11 +1063,13 @@ class SayCardActivity : Activity() {
         setContentView(root)
         
         wake?.let { if (it.isHeld) runCatching { it.release() } }
-        @Suppress("DEPRECATION")
-        wake = getSystemService(android.os.PowerManager::class.java).newWakeLock(
-            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or android.os.PowerManager.ON_AFTER_RELEASE,
-            "watchbridge:say",
-        ).apply { acquire(SayService.WAKE_MS) }
+        if (!intent.getBooleanExtra("hush", false)) {   // 12-06 安靜卡不點亮
+            @Suppress("DEPRECATION")
+            wake = getSystemService(android.os.PowerManager::class.java).newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or android.os.PowerManager.ON_AFTER_RELEASE,
+                "watchbridge:say",
+            ).apply { acquire(SayService.WAKE_MS) }
+        }
         root.removeCallbacks(autoClose)
         root.postDelayed(autoClose, SayService.SHOW_MS)   // 保險：10 分鐘沒點也收掉
     }
@@ -1078,7 +1082,7 @@ class SayCardActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    /** 圓角膠囊鈕（回小橘）。 */
+    /** 圓角膠囊鈕（回阿寶）。 */
     private fun pill(label: String, bg: Int, fg: Int, size: Float): TextView = TextView(this).apply {
         text = label; textSize = size; setTextColor(fg); gravity = android.view.Gravity.CENTER
         typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -1308,7 +1312,7 @@ object Speaker {
 
     /**
      * 唸一句。主執行緒呼叫（SayService 丟到主執行緒、按鈕本來就在主執行緒）。
-     * src：誰叫的（say＝小橘傳來的話、再聽、試聽、換聲音），wake：睡眠部叫床。兩個都只用來回報，不改唸法。
+     * src：誰叫的（say＝阿寶傳來的話、再聽、試聽、換聲音），wake：睡眠部叫床。兩個都只用來回報，不改唸法。
      */
     fun speak(applicationContext: android.content.Context, text: String, src: String = "按鈕", wake: Boolean = false) {
         val ctx = applicationContext.applicationContext ?: applicationContext

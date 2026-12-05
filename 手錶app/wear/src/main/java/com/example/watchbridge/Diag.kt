@@ -98,6 +98,7 @@ object Diag {
         val j = JSONObject().put("ok", true)
             .put("version_code", pi.longVersionCode).put("version_name", pi.versionName)
             .put("uptime_min", SystemClock.elapsedRealtime() / 60_000)
+            .put("update_last", Update.last(ctx))   // Bluetooth self-update: last step reached
             // 12-02：uptime_min 是整支錶開機多久；hard_restart 之後要看的是「這個 App 的行程」有沒有重來
             .put("process_uptime_s", (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()) / 1000)
         // Wi-Fi 與 adb：這兩個決定電腦能不能直接 adb 連進來。

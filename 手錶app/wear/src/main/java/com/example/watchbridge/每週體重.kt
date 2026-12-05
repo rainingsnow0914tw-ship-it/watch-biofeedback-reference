@@ -115,7 +115,7 @@ object 每週體重 {
             NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("⚖️ 這週量一次體重")
-                .setContentText("上完廁所、吃東西前量一次，量完按「體重」或錄音告訴小橘")
+                .setContentText("上完廁所、吃東西前量一次，量完按「體重」或錄音告訴阿寶")
                 .setAutoCancel(true)
                 .build()
         )

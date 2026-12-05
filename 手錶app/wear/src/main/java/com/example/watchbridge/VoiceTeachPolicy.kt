@@ -11,11 +11,11 @@ object VoiceTeachPolicy {
     val END = listOf("好了", "完了", "做完", "結束", "结束", "停了", "停一下", "不錄", "不录")
     private val ASK = listOf("嗎", "吗", "?", "？", "還是", "还是")
     /** 「我在」後面只接這些（＋語助詞）＝講地點，不是動作。「我在床上滑手機」後面還有動作，照開。 */
-    private val PLACES = listOf("家", "家裡", "家里", "公司", "诊所", "公司", "外面", "路上", "醫院", "医院", "車上", "车上", "這裡", "这里", "那裡", "那里")
+    private val PLACES = listOf("家", "家裡", "家里", "診所", "诊所", "公司", "外面", "路上", "醫院", "医院", "車上", "车上", "這裡", "这里", "那裡", "那里")
     /** 「我在想…」「我在等…」不是身體動作。 */
     private val NOT_MOTION = listOf("想", "等", "猜", "忙", "看你", "聽你", "听你", "問你", "问你")
     private val FILLER = Regex("[，,。.!！~～、\\s啦了喔哦呢耶唷呀啊嘛]+$")
-    private val LEAD = Regex("^(小橘|阿宝|寶寶|宝宝|欸|嘿)?[，,\\s]*(幫我|帮我)?(記一下|记一下)?\\s*")
+    private val LEAD = Regex("^(阿寶|阿宝|寶寶|宝宝|欸|嘿)?[，,\\s]*(幫我|帮我)?(記一下|记一下)?\\s*")
 
     fun decide(text: String, current: String?): Act {
         val t = text.trim()

@@ -1465,9 +1465,9 @@ class CollectorService : Service() {
         nm.notify(7106, androidx.core.app.NotificationCompat.Builder(this, "wifi_stuck")
             .setSmallIcon(R.drawable.ic_bridge)
             .setContentTitle("📶 Wi-Fi 好像卡住了")
-            .setContentText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或公司，把 Wi-Fi 關掉再打開。")
+            .setContentText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或診所，把 Wi-Fi 關掉再打開。")
             .setStyle(androidx.core.app.NotificationCompat.BigTextStyle()
-                .bigText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或公司，把 Wi-Fi 關掉再打開一次就會好（11-08 那次就是這樣好的）。點這裡直接到 Wi-Fi 設定。"))
+                .bigText("錶 ${noWifiFor / 60000} 分鐘沒連上 Wi-Fi。如果在家或診所，把 Wi-Fi 關掉再打開一次就會好（11-08 那次就是這樣好的）。點這裡直接到 Wi-Fi 設定。"))
             .setContentIntent(open).setAutoCancel(true).setSilent(true).build())
     }
 
@@ -1504,7 +1504,7 @@ class CollectorService : Service() {
             vib.vibrate(android.os.VibrationEffect.createWaveform(SayPolicy.WAKE_PATTERN, -1),
                 android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_ALARM).build())
         }
-        runCatching {   // 跟「小橘說」同一張卡；wake=true 讓安靜模式也照樣亮
+        runCatching {   // 跟「阿寶說」同一張卡；wake=true 讓安靜模式也照樣亮
             startActivity(Intent(this, SayCardActivity::class.java)
                 .putExtra("text", "📱 手機沒帶？\n錶跟手機斷線 ${awayMs / 60000} 分鐘了")
                 .putExtra("spoken", false).putExtra("ask", false).putExtra("wake", true)
@@ -1549,13 +1549,13 @@ class CollectorService : Service() {
         }
         val tap = PendingIntent.getActivity(
             
-            // 改成紫色麥克風，點一下就「跟小橘說」——錶面上直接叫小橘的按鈕。拿不掉：拿掉系統會凍住收集。
+            // 改成紫色麥克風，點一下就「跟阿寶說」——錶面上直接叫阿寶的按鈕。拿不掉：拿掉系統會凍住收集。
             this, 0, Intent(this, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val builder = androidx.core.app.NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("小橘在收資料")
+            .setContentTitle("阿寶在收資料")
             .setContentText("心率、皮膚溫度、心跳間隔")
             .setSmallIcon(R.drawable.ic_talk)
             .setContentIntent(tap)

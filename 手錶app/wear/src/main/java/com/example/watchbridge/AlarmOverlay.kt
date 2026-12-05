@@ -302,7 +302,7 @@ object AlarmOverlay {
 
             Siren.stop()
             // 讓停的人看到「有效」，不然他會懷疑沒敲成功而繼續敲。
-            hint?.text = "已停止\n已通知朋友"
+            hint?.text = "已停止\n已通知家人"
             view?.postDelayed({ hide(ctx) }, 2200)
         } else {
             hint?.text = "再敲 ${3 - taps} 下"

@@ -27,7 +27,7 @@ object DepartureReminder {
     private const val PREF = "departure"
     private const val CH = "departure_remind_v1"
     private const val NOTIF_ID = 7790
-    private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Hong_Kong")
+    private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Macau")
 
     @Volatile private var learnedDay: String? = null
     @Volatile var slots: List<DeparturePolicy.Slot> = emptyList(); private set
@@ -55,7 +55,7 @@ object DepartureReminder {
         for (s in slots) {
             val key = DeparturePolicy.shouldRemind(s, now, TZ, here, w, sent) ?: continue
             val why = if (w?.charging == true) "錶還在充電座上喔" else "錶還沒戴上喔"
-            val dest = if (s.to == prefixes.getOrNull(1)) "去公司" else if (s.to == prefixes.getOrNull(0)) "回家" else "出門"
+            val dest = if (s.to == prefixes.getOrNull(1)) "去診所" else if (s.to == prefixes.getOrNull(0)) "回家" else "出門"
             notify(app, "⌚ $why", "平常這時候（${DeparturePolicy.hhmm(s.medianMin)} 左右）妳會$dest，等下出門記得戴。")
             PhoneContext.record(app, "departure_remind", JSONObject().put("key", key).put("slot", DeparturePolicy.hhmm(s.medianMin))
                 .put("to", s.to).put("watch_age_min", w?.ageMin ?: -1).put("watch_charging", w?.charging ?: false))

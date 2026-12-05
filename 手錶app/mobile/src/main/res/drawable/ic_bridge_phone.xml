@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 小橘橋接（手機）：手錶輪廓 + 心跳。
+<!-- 阿寶橋接（手機）：手錶輪廓 + 心跳。
      跟手錶端刻意不同 —— 手機上這支做的事是「收 + 核對」，不是「量」。
      圓角方形代表手錶本體，裡面一條心跳線。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"

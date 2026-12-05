@@ -24,7 +24,7 @@ class HistoryActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(26, 40, 26, 56)
             addView(TextView(this@HistoryActivity).apply {
-                text = "💬 小橘說過的話"; textSize = 15f; setTextColor(Color.parseColor("#C9B6F2"))
+                text = "💬 阿寶說過的話"; textSize = 15f; setTextColor(Color.parseColor("#C9B6F2"))
                 gravity = android.view.Gravity.CENTER; setPadding(0, 0, 0, 10)
             })
         }
@@ -52,7 +52,7 @@ class HistoryActivity : Activity() {
 
 /** 卡片流水帳：append-only，留最近 50 張。 */
 object CardLog {
-    private const val FILE = "小橘說過.jsonl"
+    private const val FILE = "阿寶說過.jsonl"
     private const val KEEP = 50
 
     @Synchronized

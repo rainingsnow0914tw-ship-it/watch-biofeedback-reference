@@ -12,6 +12,7 @@ object RemoteCommandPolicy {
         CONTEXT_CONFIG, // 2026-10-21：POST /context_config {home_prefix} → 家裡那段 IP
         WATCH_DIAG,     // 2026-11-05：/watch_diag?cmd=… → 錶的遠端診斷（白名單見 diagCommand）
         RELAY_CONFIG,   // 2026-10-19：POST /relay_config {url, token} → 出門版中轉站設定（電腦在家時寫進來）
+        HOME,           
         METHOD_NOT_ALLOWED,
         OTHER,
     }
@@ -27,6 +28,7 @@ object RemoteCommandPolicy {
             "/say" -> if (method.equals("POST", ignoreCase = true)) Route.SAY else Route.METHOD_NOT_ALLOWED
             "/relay_config" -> if (method.equals("POST", ignoreCase = true)) Route.RELAY_CONFIG else Route.METHOD_NOT_ALLOWED
             "/watch_diag" -> Route.WATCH_DIAG
+            "/home" -> if (method.equals("POST", ignoreCase = true)) Route.HOME else Route.METHOD_NOT_ALLOWED
             "/context_config" -> if (method.equals("POST", ignoreCase = true)) Route.CONTEXT_CONFIG else Route.METHOD_NOT_ALLOWED
             else -> Route.OTHER
         }

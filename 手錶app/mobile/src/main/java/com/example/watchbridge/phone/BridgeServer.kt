@@ -89,7 +89,7 @@ class BridgeServer : Service() {
         // 發現服務不見了、再把它叫回來。**這是唯一能監測「自己死掉」的機制。**
         StaleWatchdog.schedule(this)
         PhoneContext.start(this)   // 2026-10-21 情境：在家／螢幕／電量，全靠系統廣播，零輪詢
-        Relay.start(this)   // 2026-10-19 出門版：去雲端中轉站拿小橘的話（沒設定就只是睡著的執行緒）
+        Relay.start(this)   // 2026-10-19 出門版：去雲端中轉站拿阿寶的話（沒設定就只是睡著的執行緒）
     }
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int) = START_STICKY
@@ -173,7 +173,7 @@ class BridgeServer : Service() {
             remoteRoute == RemoteCommandPolicy.Route.NOTIFY ||
             remoteRoute == RemoteCommandPolicy.Route.SAY ||
             remoteRoute == RemoteCommandPolicy.Route.RELAY_CONFIG ||
-            remoteRoute == RemoteCommandPolicy.Route.CONTEXT_CONFIG
+            remoteRoute == RemoteCommandPolicy.Route.CONTEXT_CONFIG || remoteRoute == RemoteCommandPolicy.Route.HOME
         ) {
             val lengthText = headers.entries.firstOrNull {
                 it.key.equals("Content-Length", ignoreCase = true)
@@ -186,7 +186,7 @@ class BridgeServer : Service() {
                 error("400 Bad Request", "invalid_length", "Content-Length 必須是非負整數")
                 return
             }
-            if (length < 0 || length > MAX_BODY_BYTES) {
+            if (length < 0 || length > (if (remoteRoute == RemoteCommandPolicy.Route.HOME) 600_000 else MAX_BODY_BYTES)) {   // 12-05：首頁資料會帶一張阿寶剛畫的圖
                 error("413 Payload Too Large", "body_too_large", "請求內容上限為 $MAX_BODY_BYTES bytes")
                 return
             }
@@ -324,6 +324,7 @@ class BridgeServer : Service() {
                     error("400 Bad Request", "bad_text", "text 需 1～300 字")
                     return
                 }
+                Chat.abao(applicationContext, text)   // 12-03：手機畫面也看得到（錶不在旁邊也記）
                 val nodes = runCatching {
                     com.google.android.gms.tasks.Tasks.await(
                         com.google.android.gms.wearable.Wearable.getNodeClient(applicationContext).connectedNodes, 6, java.util.concurrent.TimeUnit.SECONDS)
@@ -350,8 +351,15 @@ class BridgeServer : Service() {
                 json(if (sent > 0) "200 OK" else "502 Bad Gateway",
                     JSONObject().put("ok", sent > 0).put("action", "say").put("nodes", sent))
             }
+            remoteRoute == RemoteCommandPolicy.Route.HOME -> {
+                val payload = parseObject(body) ?: run {
+                    error("400 Bad Request", "invalid_json", "home 內容必須是 JSON")
+                    return
+                }
+                json("200 OK", JSONObject().put("ok", true).put("action", "home").put("answers", HomeData.sync(applicationContext, payload)).put("rt_log", Voice.drain(applicationContext)))   // 12-06 即時語音逐字稿搭這班車回電腦
+            }
             remoteRoute == RemoteCommandPolicy.Route.RELAY_CONFIG -> {
-                // 2026-10-19 出門版：電腦在家時把中轉站的網址與鑰匙寫進來；之後 Relay 自己去拿小橘的話。
+                // 2026-10-19 出門版：電腦在家時把中轉站的網址與鑰匙寫進來；之後 Relay 自己去拿阿寶的話。
                 val payload = parseObject(body) ?: run {
                     error("400 Bad Request", "invalid_json", "relay_config 內容必須是 JSON")
                     return
@@ -605,7 +613,7 @@ class BridgeServer : Service() {
             return CommandResult(
                 "403 Forbidden",
                 JSONObject().put("error", "notification_permission_missing")
-                    .put("message", "請先打開小橘橋接的通知權限；本次沒有靜默假裝成功"),
+                    .put("message", "請先打開阿寶橋接的通知權限；本次沒有靜默假裝成功"),
             )
         }
 
@@ -614,7 +622,7 @@ class BridgeServer : Service() {
             return CommandResult(
                 "409 Conflict",
                 JSONObject().put("error", "notifications_disabled")
-                    .put("message", "小橘橋接的通知已被系統關閉"),
+                    .put("message", "阿寶橋接的通知已被系統關閉"),
             )
         }
         manager.createNotificationChannel(
@@ -668,7 +676,7 @@ class BridgeServer : Service() {
             NotificationChannel(CH, "手錶橋接", NotificationManager.IMPORTANCE_MIN)
         )
         return Notification.Builder(this, CH)
-            .setContentTitle("小橘橋接")
+            .setContentTitle("阿寶橋接")
             .setContentText("收手錶資料中（port $PORT）")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)

@@ -100,7 +100,7 @@ object WatchLeftBehind {
             ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         nm.createNotificationChannel(NotificationChannel(CH, "出門沒帶錶", NotificationManager.IMPORTANCE_HIGH)
             .apply {
-                description = "離開家／公司時錶不在身邊（走鬧鐘音軌，靜音也會響）"
+                description = "離開家／診所時錶不在身邊（走鬧鐘音軌，靜音也會響）"
                 setSound(alarmUri, alarmAttrs)
                 enableVibration(true); vibrationPattern = longArrayOf(0, 400, 200, 400, 200, 600)
                 setBypassDnd(false)

@@ -32,6 +32,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        // 12-06 藍牙更新錶 App：電腦 adb push 完 APK 後用 am start … --es push_watch_apk 1 叫這裡送（見 WatchUpdate.kt）
+        if (intent?.getStringExtra("push_watch_apk") != null) WatchUpdate.push(applicationContext)
         dataDir = File(filesDir, "手錶資料").apply { mkdirs() }
         revealedToday = prefs.getString("revealed_day", "") == NotesStore.today()
 
@@ -94,7 +96,7 @@ class MainActivity : Activity() {
         box.removeAllViews()
         val day = NotesStore.today()
 
-        title("小橘橋接")
+        title("阿寶橋接")
         small("port ${BridgeServer.PORT}　${statusLine()}")
         bridgeStartupError?.let { small(it) }
 

@@ -29,7 +29,7 @@ class MarkActivity : Activity() {
                 setPadding(0, 0, 0, 8)
             })
         }
-        // 2026-10-17「跟小橘說」排最上面：它是萬用入口（不舒服／吃藥了／叫人都能用一句話講），
+        // 2026-10-17「跟阿寶說」排最上面：它是萬用入口（不舒服／吃藥了／叫司機都能用一句話講），
         
         box.addView(Button(this).apply {   // 11-13：按紅鍵兩下 → 點這顆 → 臥室的燈切換
             text = "💡 開／關燈"
@@ -58,7 +58,7 @@ class MarkActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { setMargins(0, 6, 0, 0) })
         box.addView(Button(this).apply {
-            text = "🎤 跟小橘說"
+            text = "🎤 跟阿寶說"
             textSize = 14f
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.parseColor("#9B6DD6"))   
@@ -84,9 +84,9 @@ class MarkActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { setMargins(0, 6, 0, 0) })
         }
-        // 2026-10-28 code66：小橘說過的話（🎤「不小心一按對話框就不見了，怎麼找回來？」）
+        // 2026-10-28 code66：阿寶說過的話（🎤「不小心一按對話框就不見了，怎麼找回來？」）
         box.addView(Button(this).apply {
-            text = "💬 小橘說過的話"
+            text = "💬 阿寶說過的話"
             textSize = 14f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#4A3A8A"))
