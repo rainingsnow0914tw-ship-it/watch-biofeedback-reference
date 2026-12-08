@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+🧺 端到端測試：真的起一個信箱（隨機埠）、真的走 HTTP；手機那一端用 WORKER 鑰匙模擬。
+不碰任何真的雲端、不碰手機。需要 flask（pip install -r server/requirements.txt）。
+跑法：python test_chores.py   →  最後一行「N 過、0 沒過」才算過。
+"""
+import datetime as dt, json, sys, tempfile, threading, urllib.error, urllib.request
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE / "server"), str(HERE / "dispatcher")]
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+ok = fail = 0
+def check(name, cond, extra=""):
+    global ok, fail
+    if cond: ok += 1; print("PASS", name)
+    else: fail += 1; print("FAIL", name, extra)
+
+import main as server
+import chores as C
+from werkzeug.serving import make_server
+
+# 任務本、設定都放暫存資料夾，不碰真的
+tmp = Path(tempfile.mkdtemp())
+C.CONFIG, C.DIR, C.BOOK, C.LOG, C.REPORTS = tmp / "config.json", tmp, tmp / "tasks.json", tmp / "log.jsonl", tmp / "reports.jsonl"
+REP = []
+C.report = lambda text: REP.append(text)
+
+srv = make_server("127.0.0.1", 0, server.app, threaded=True)
+url = f"http://127.0.0.1:{srv.server_port}"
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+c = C.init(url)
+check("init 產生兩把不一樣的鑰匙", len(c["boss_token"]) > 30 and c["boss_token"] != c["worker_token"])
+check("init 再跑一次不換鑰匙", C.init(url)["worker_token"] == c["worker_token"])
+check("init 也產生第三把投遞鑰匙", len(c["drop_token"]) > 30 and len({c["boss_token"], c["worker_token"], c["drop_token"]}) == 3)
+server.TOKENS.update(boss=c["boss_token"], worker=c["worker_token"], drop="")
+
+def http(path, token=None, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    h = {"Content-Type": "application/json"}
+    if token: h["Authorization"] = f"Bearer {token}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url + path, data=data, headers=h,
+                                    method="POST" if data else "GET"), timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+W, B = c["worker_token"], c["boss_token"]
+# ── 兩把鑰匙互相打不開 ──
+check("/health 不用鑰匙、不洩漏內容", http("/health") == (200, {"ok": True, "boss": True, "worker": True, "drop": False}))
+check("沒鑰匙看信箱 → 401", http("/chores/inbox")[0] == 401)
+check("手機鑰匙不能派工", http("/chores", W, {"task": "x", "text": "y"})[0] == 401)
+check("手機鑰匙不能讀回答", http("/chores/answers", W)[0] == 401)
+check("派工鑰匙不能看手機信箱", http("/chores/inbox", B)[0] == 401)
+check("派工鑰匙不能冒充手機回答", http("/chores/answer", B, {"task": "x", "ans": "done"})[0] == 401)
+check("亂填 ans → 400", http("/chores/answer", W, {"task": "x", "ans": "maybe"})[0] == 400)
+check("since 不是數字 → 400", http("/chores/inbox?since=abc", W)[0] == 400)
+
+# ── 派工 → 手機收到 ──
+now = dt.datetime(2026, 12, 9, 14, 0)
+t = C.add("喝水", now)
+did = C.tick(now)
+check("現在派 → 馬上送出", any("叫" in x for x in did), did)
+st, inbox = http("/chores/inbox?since=0", W)
+item = inbox["items"][-1]
+check("手機收到：文字、選項", item["text"] == "🧺 喝水" and item["task"] == t["id"] and "出門了" in item["choices"], item)
+check("沒到下次時間不會重叫", not any("叫" in x for x in C.tick(now + dt.timedelta(minutes=5))))
+C.tick(now + dt.timedelta(minutes=31))
+st, inbox2 = http(f"/chores/inbox?since={item['id']}", W)
+check("沒打勾 30 分鐘後再叫，寫第 2 次", inbox2["items"] and inbox2["items"][-1]["text"] == "🧺 第 2 次：喝水", inbox2)
+
+# ── 他按 ✅ → 派工的人收到一句 ──
+ans = {"task": t["id"], "ans": "done", "t_phone": 1234567}
+http("/chores/answer", W, ans)
+check("手機重送同一個回答 → 去重", http("/chores/answer", W, ans)[1]["dup"] is True)
+C.tick(now + dt.timedelta(minutes=32))
+check("✅ → 派工的人收到", REP and REP[-1].startswith("✅ 他 14:32 打勾了：喝水"), REP)
+check("打勾之後不再叫", C.load()["tasks"][0]["status"] == "done")
+
+# ── 🙅 做不到＋理由 → 原話轉告 ──
+t2 = C.add("去超商買牛奶", now, at="15:00", kind="urgent", until="16:00")
+check("讀回時間和期限", C.plan_line(t2, now).startswith("好，15:00叫他：去超商買牛奶（16:00 前沒回"), C.plan_line(t2, now))
+check("15:00 前不送", not any(t2["id"] in x for x in C.tick(now + dt.timedelta(minutes=40))))
+C.tick(dt.datetime(2026, 12, 9, 15, 0))
+http("/chores/answer", W, {"task": t2["id"], "ans": "cant", "reason": "店休息", "t_phone": 2})
+C.tick(dt.datetime(2026, 12, 9, 15, 1))
+check("🙅 理由原話轉告", REP[-1] == "🙅 他說做不到：去超商買牛奶——「店休息」", REP[-1])
+
+# ── ⏰ 晚點 → 不吵派工的人，時間到再叫 ──
+t3 = C.add("晾衣服", now)
+C.tick(now)
+n_rep = len(REP)
+http("/chores/answer", W, {"task": t3["id"], "ans": "later", "later_min": 30, "t_phone": 3})
+C.tick(now + dt.timedelta(minutes=1))
+check("⏰ 晚點不吵派工的人", len(REP) == n_rep)
+t3b = next(x for x in C.load()["tasks"] if x["id"] == t3["id"])
+check("⏰ 30 分鐘後再叫", t3b["status"] == "later" and t3b["next"] == (now + dt.timedelta(minutes=31)).isoformat(), t3b)
+
+# ── 收回 → 手機那張也收 ──
+check("收回", C.cancel(t3["id"], now))
+last = http("/chores/inbox?since=0", W)[1]["items"][-1]
+check("手機收到 cancel", last["task"] == t3["id"] and last["cancel"] is True, last)
+
+# ── 期限過了 → 告訴派工的人 ──
+t4 = C.add("倒垃圾", now, until="14:30")
+C.tick(now)
+C.tick(dt.datetime(2026, 12, 9, 14, 31))
+check("⌛ 期限過了告訴派工的人", REP[-1].startswith("⌛ 「倒垃圾」他沒回"), REP[-1])
+
+# ── 長期 ──
+try:
+    C.add("訂機票", now, kind="long"); check("long 沒期限要擋", False)
+except ValueError:
+    check("long 沒期限要擋", True)
+check("long：>46 天每 3 天", C.long_gap(now, dt.datetime(2027, 2, 5)) == 72 * 60)
+check("long：25 天內每 12 小時", C.long_gap(dt.datetime(2027, 1, 20), dt.datetime(2027, 2, 5)) == 12 * 60)
+
+# ── 睡覺不叫 ──
+t5 = C.add("關瓦斯", dt.datetime(2026, 12, 10, 2, 0))
+q = C.tick(dt.datetime(2026, 12, 10, 2, 0))
+check("00:00–09:00 不叫，而且講出來（不要只寫還沒到時間）", any("安靜時段" in x and "關瓦斯" in x for x in q), q)
+check("09:00 一到就叫", any(t5["id"] in x for x in C.tick(dt.datetime(2026, 12, 10, 9, 0))))
+
+# ── 同一分鐘派很多件也不撞號（以前 2 個字母，同一分鐘 4 件約 1% 會撞） ──
+ids = [C.add(f"測{k}", dt.datetime(2026, 12, 11, 10, 0))["id"] for k in range(200)]
+check("同一分鐘派 200 件，編號都不一樣", len(set(ids)) == 200)
+
+# ── 投遞鑰匙：別人只能投，什麼都讀不到 ──
+D = c["drop_token"]
+check("沒設 DROP_TOKEN → 投遞這扇門不存在（404）", http("/chores/drop", D, {"text": "x"})[0] == 404)
+server.TOKENS["drop"] = D
+for path, body in (("/chores", {"task": "x", "text": "y"}), ("/chores/answers", None), ("/chores/inbox", None),
+                   ("/chores/drops", None), ("/chores/answer", {"task": "x", "ans": "done"})):
+    check(f"投遞鑰匙打不開 {path}", http(path, D, body)[0] == 401)
+check("手機鑰匙不能投遞", http("/chores/drop", W, {"text": "x"})[0] == 401)
+check("派工鑰匙也不能冒充投遞", http("/chores/drop", B, {"text": "x"})[0] == 401)
+check("投遞沒 text → 400", http("/chores/drop", D, {"at": "15:00"})[0] == 400)
+check("投遞亂填 kind → 400", http("/chores/drop", D, {"text": "x", "kind": "boss"})[0] == 400)
+st, r = http("/chores/drop", D, {"text": "買貓砂", "at": "10:30", "until": "12:00", "kind": "urgent", "from": "媽媽"})
+check("投遞成功只回 id，不回任何內容", st == 200 and set(r) == {"ok", "id"}, r)
+http("/chores/drop", D, {"text": "訂機票", "kind": "long", "from": "媽媽"})      # long 沒期限 → 收不下
+REP.clear()
+when = dt.datetime(2026, 12, 11, 10, 0)
+did = C.tick(when)
+bk = [x for x in C.load()["tasks"] if x["what"] == "買貓砂"]
+check("派工電腦收下投遞：時間、期限、種類、來源", bk and bk[0]["at"] == "2026-12-11T10:30:00" and bk[0]["until"] == "2026-12-11T12:00:00"
+      and bk[0]["kind"] == "urgent" and bk[0]["src"] == "投遞：媽媽", bk)
+check("收下時告訴派工的人", any(x.startswith("📥 媽媽派來一件：好，10:30叫他：買貓砂") for x in REP), REP)
+check("收不下的也老實說", any("訂機票" in x and "收不下來" in x for x in REP), REP)
+check("投遞不會直接推到手機（10:30 前沒送）", not any("買貓砂" in i["text"] for i in http("/chores/inbox?since=0", W)[1]["items"]))
+C.tick(dt.datetime(2026, 12, 11, 10, 30))
+check("到點照一般派工叫他", http("/chores/inbox?since=0", W)[1]["items"][-1]["text"] == "🧺 買貓砂")
+check("同一件投遞不會收兩次", len([x for x in C.load()["tasks"] if x["what"] == "買貓砂"]) == 1)
+
+# ── 狀態 ──
+check("status 看得到手機多久前來過", C.get_answers(10 ** 15)["worker_s_ago"] is not None)
+check("伺服器沒設鑰匙 → 503，不會誰都能進", (server.TOKENS.update(worker=""), http("/chores/inbox", W)[0])[1] == 503)
+
+srv.shutdown()
+print(f"\n{ok} 過、{fail} 沒過")
+sys.exit(1 if fail else 0)

@@ -8,6 +8,8 @@
 
 > **想一分鐘就試到？** 「腦」那一層已經抽成獨立的 B 版，不用手錶、不用金鑰就能玩：[watch-companion-brain](https://github.com/rainingsnow0914tw-ship-it/watch-companion-brain)。這個倉庫（A 版）是三星手錶整套的參考實作。
 
+> **🧺 司機先生專用：家務派工（[`司機先生專用/`](司機先生專用/)）**：獨立的小工具，不用三星 SDK、不收身體資料。電腦記住家務、推到做事的人手機和三星錶上，按 ✅／🙅＋理由／⏰，回答原話轉告。一步一步的安裝說明在 [`司機先生專用/README.md`](司機先生專用/README.md)。
+
 ## 先看 85 秒
 
 [![示範影片封面](docs/demo/cover.png)](docs/demo/demo-short-85s.mp4)

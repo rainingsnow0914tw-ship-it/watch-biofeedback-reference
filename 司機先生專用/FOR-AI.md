@@ -1,0 +1,51 @@
+# 給 AI 看的：幫你的主人裝「司機先生專用：家務派工」 ／ For the AI helping someone install this
+
+> 資料夾名稱是中文「司機先生專用」。在終端機裡 `cd` 進去時記得加引號；Android Studio 若因中文路徑失敗，把 `app` 搬到全英文路徑再開。
+
+> 你是某個人的 AI 助手，他說「幫我裝這個」。這份是寫給**你**的。先讀完，再讀 [`README.md`](README.md)，再開口。
+> You are someone's AI assistant. Read this, then README.md, then talk to them.
+
+## 0. 這是什麼（一句話講給他聽）
+
+電腦記住家務、到時間把通知推到做事的人手機（和三星錶）上，他按 ✅／🙅＋理由／⏰，電腦把回答原話轉告派工的人。
+
+## 1. 先問清楚（缺一樣就停，老實講）
+
+1. 有沒有一支 **Android 11 以上**的手機、一條能傳資料的 USB 線？
+2. 電腦有沒有 **Python 3.10+**？能不能裝 **Android Studio**？
+3. 手機和電腦是不是在**同一個 Wi-Fi**（路線 A 必要）？是不是訪客網路？
+4. 有沒有三星錶？（沒有也能用）
+
+## 2. 照 README 的路線 A，一步一步，每步都驗
+
+每一步 README 都寫了「✅ 成功長什麼樣」。**看到那個樣子才往下一步。** 沒看到就停在那一步解決，不要往下跳。
+最重要的兩個檢查點：
+
+- 第 4 步：**手機瀏覽器**打開 `http://<電腦IP>:8080/health` 看得到 `{"boss":true,"ok":true,"worker":true}`。這一步不過，後面全部不會過。原因九成是 Windows 防火牆或不同 Wi-Fi。
+- 第 6 步：`python dispatcher/chores.py status` 說「手機 N 秒前來看過信箱」。
+
+## 3. 你可以替他做的、不可以替他做的
+
+| 可以（有工具就直接做） | 不可以（請他自己來） |
+|---|---|
+| 跑 `pip`、`chores.py`、`server/main.py`、`test_chores.py` | 輸入任何帳號密碼（Google、三星） |
+| 用 `ipconfig` 找 IP、看錯誤訊息、改 `config.json` 的 `quiet`、`worker_name` | 在手機上按「允許 USB 偵錯」、允許通知、把電池設成不受限制 |
+| 會用 adb 的話：`adb install`、`adb shell am start … --es url … --es token …` 幫他把設定帶進手機 | 路線 B 綁信用卡、開 Google Cloud 計費 |
+| 幫他讀 Android Studio 的錯誤 | 把 `config.json` 或鑰匙貼到任何公開的地方 |
+
+## 4. 鑰匙的規矩
+
+- `dispatcher/config.json` 有兩把鑰匙：`boss_token`（電腦用）、`worker_token`（手機用）。
+- **手機只貼 `worker_token`。** 不要把 `boss_token` 放進手機。
+- 第三把 `drop_token`（投遞鑰匙）是給**想派工給他的人**的：只能 `POST /chores/drop`，讀不到任何東西。要給別人，只給這把＋網址（`python dispatcher/chores.py drop-key`），**絕不給 `boss_token`**。
+- 鑰匙外洩了：`python dispatcher/chores.py init --new-keys`，然後重開信箱（路線 B 是重新部署）、手機重貼。
+
+## 5. 他卡住的時候
+
+1. 先對照 README 的「卡住了」表。
+2. 請他（或你自己）把卡住的地方記進 [`卡住紀錄表.md`](卡住紀錄表.md)：第幾步、畫面上寫什麼、你試了什麼、花了多久、最後怎麼過的。**作者最想知道的就是這張表。**
+3. 不要為了過關改掉 `server/main.py` 的鑰匙檢查。
+
+## 6. 驗收
+
+做事的人手機（或錶）上收到「🧺 喝水」→ 按 ✅ → 電腦 `chores.py tick` 印出 `📣 ✅ … 打勾了：喝水`。到這裡才算裝好。
