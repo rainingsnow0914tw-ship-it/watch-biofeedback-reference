@@ -13,22 +13,27 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * 信箱：每 30 秒問一次信箱 /chores/inbox，有新家務就跳通知；他按了鈕就送 /chores/answer。
- * 沒網路時回答排在 Store.outbox，一直重送。電腦那邊沒收到回答會照排程再叫一次，所以不怕掉。
- * 手機要把這支 App 的電池設成「不受限制」，手機睡著才問得到（README 第 4 步）。
+ * 信箱：長輪詢 /chores/inbox?wait=25——信箱一有新家務馬上回，沒有就最多等 25 秒再問一次。
+ *   （2026-12-09 路人實測：以前每 30 秒問一次，手機平均晚 44 秒才跳。）
+ * 他按了鈕 → 回答先排進 Store.outbox，**另開一條線馬上送**（不用等長輪詢回來）；送到了跳「✅ 已送出」。
+ * 沒網路時回答一直重送，信箱用 (task, ans, t_phone) 去重；派工電腦沒收到回答會照排程再叫，所以不怕掉。
+ * 手機要把這支 App 的電池設成「不受限制」，手機睡著才問得到（README）。
  */
 class MailboxService : Service() {
     companion object {
         const val ACT_ANSWER = "answer"
         const val ACT_POKE = "poke"
-        const val POLL_MS = 30_000L
-        const val FIRST_RUN_MAX_AGE_MS = 15 * 60_000L   // 第一次裝好：24 小時內的舊件（測試、早就做完的）不要全部跳出來
+        const val WAIT_S = 25
+        const val RETRY_MS = 30_000L
+        const val CANT_WAIT_MS = 120_000L                  // 按了 🙅 沒選理由，2 分鐘後當「沒說理由」送
+        const val FIRST_RUN_MAX_AGE_MS = 15 * 60_000L     // 第一次設定好：信箱裡的舊件（測試、早就做完的）不要全部跳出來
 
         fun start(ctx: Context, action: String = ACT_POKE) =
             ctx.startForegroundService(Intent(ctx, MailboxService::class.java).setAction(action))
     }
 
     private val wake = Object()
+    private val sendLock = Object()
     @Volatile private var loop: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -45,38 +50,78 @@ class MailboxService : Service() {
     private fun answer(i: Intent) {
         val task = i.getStringExtra("task") ?: return
         val ans = i.getStringExtra("ans") ?: return
-        val reason = RemoteInput.getResultsFromIntent(i)?.getCharSequence(Notify.KEY_REASON)?.toString()?.trim() ?: ""
+        val what = Store.textOf(this, task).removePrefix("🧺 ").ifEmpty { Store.pendingCant(this).optJSONObject(task)?.optString("what") ?: "" }
+        if (ans == "cant_ask") {                      // 第一步：只按了 🙅，先問理由
+            Store.putPendingCant(this, task, what)
+            Notify.askReason(this, task, what)
+            return
+        }
+        val reason = (i.getStringExtra("reason")
+            ?: RemoteInput.getResultsFromIntent(i)?.getCharSequence(Notify.KEY_REASON)?.toString() ?: "").trim()
+        if (ans == "cant") Store.takePendingCant(this, task)
+        queue(task, ans, reason, what)
+    }
+
+    private fun queue(task: String, ans: String, reason: String, what: String) {
         Store.addOutbox(this, JSONObject().put("task", task).put("ans", ans).put("reason", reason)
-            .put("later_min", if (ans == "later") 30 else 0).put("t_phone", System.currentTimeMillis()))
+            .put("later_min", if (ans == "later") 30 else 0).put("t_phone", System.currentTimeMillis()).put("what", what))
         Store.removeOpen(this, task)   // 晚點的那件，電腦到時間會再派一次
-        Notify.ack(this, task, when (ans) {
-            "done" -> "打勾了，我會轉告 ✅"
-            "cant" -> if (reason.isNotEmpty()) "我把「$reason」原話轉告" else "收到，我會轉告你做不到"
-            else -> "好，30 分鐘後再叫你 ⏰"
-        })
+        Notify.sending(this, task, what)
+        thread(name = "chores-send") { try { flush() } catch (_: Exception) { } }
+    }
+
+    /** 把排著的回答送出去；送到一個就跳一張「✅ 已送出」。長輪詢和按鈕兩邊都會叫，用鎖排隊。 */
+    private fun flush(): Int = synchronized(sendLock) {
+        val out = Store.outbox(this)
+        var sent = 0
+        try {
+            for (k in 0 until out.length()) {
+                val a = out.getJSONObject(k)
+                Store.post(this, "/chores/answer", a)
+                sent++
+                val what = a.optString("what")
+                Notify.receipt(this, a.getString("task"), when (a.getString("ans")) {
+                    "done" -> "✅ 好了：$what"
+                    "cant" -> "🙅 做不到：$what" + (a.optString("reason").takeIf { it.isNotEmpty() }?.let { "——「$it」" } ?: "（沒說理由）")
+                    else -> "⏰ 30 分鐘後再叫你：$what"
+                })
+            }
+        } finally {
+            if (sent > 0) Store.dropOutbox(this, sent)
+        }
+        sent
     }
 
     private fun run() {
         while (true) {
-            try { once() } catch (e: Exception) { Store.setStatus(this, "${now()} 連不上：${e.message?.take(40)}") }
+            var ok = false
+            try { ok = once() } catch (e: Exception) { Store.setStatus(this, "${now()} 連不上：${e.message?.take(40)}") }
             try {
                 getSystemService(android.app.NotificationManager::class.java)
                     .notify(1, Notify.service(this, Store.status(this)))
             } catch (_: Exception) { }
-            synchronized(wake) { try { wake.wait(POLL_MS) } catch (_: InterruptedException) { return } }
+            // 長輪詢本身就會等；正常就馬上再問。連不上才歇 30 秒（按鈕會叫醒它）。
+            synchronized(wake) { try { wake.wait(if (ok) 500L else RETRY_MS) } catch (_: InterruptedException) { return } }
         }
     }
 
-    private fun once() {
-        if (!Store.configured(this)) { Store.setStatus(this, "還沒設定網址和鑰匙（打開 App 貼上）"); return }
+    /** 回 false＝還沒設定（歇 30 秒再看）。 */
+    private fun once(): Boolean {
+        if (!Store.configured(this)) { Store.setStatus(this, "還沒設定網址和鑰匙（打開 App 貼上）"); return false }
+        // ⓪ 按了 🙅 卻沒選理由超過 2 分鐘 → 當「沒說理由」送
+        val pc = Store.pendingCant(this)
+        for (task in pc.keys().asSequence().toList()) {
+            val v = pc.getJSONObject(task)
+            if (System.currentTimeMillis() - v.optLong("t") > CANT_WAIT_MS) {
+                Store.takePendingCant(this, task)
+                queue(task, "cant", "", v.optString("what"))
+            }
+        }
         // ① 先送回答
-        val out = Store.outbox(this)
-        var sent = 0
-        for (k in 0 until out.length()) { Store.post(this, "/chores/answer", out.getJSONObject(k)); sent++ }
-        if (sent > 0) Store.dropOutbox(this, sent)
-        // ② 再收新家務
+        val sent = flush()
+        // ② 再收新家務（長輪詢）
         val since = Store.since(this)
-        val r = Store.get(this, "/chores/inbox?since=$since")
+        val r = Store.get(this, "/chores/inbox?since=$since&wait=$WAIT_S", readMs = (WAIT_S + 15) * 1000)
         val items = r.getJSONArray("items")
         val serverNow = r.optLong("now", System.currentTimeMillis())
         var newest = since
@@ -85,14 +130,15 @@ class MailboxService : Service() {
             val id = it.getLong("id"); if (id <= since) continue
             newest = maxOf(newest, id)
             val task = it.getString("task")
-            if (it.optBoolean("cancel")) { Store.removeOpen(this, task); Notify.cancel(this, task); continue }
+            if (it.optBoolean("cancel")) { Store.removeOpen(this, task); Store.takePendingCant(this, task); Notify.cancel(this, task); continue }
             if (since == 0L && serverNow - it.optLong("t_relay", id) > FIRST_RUN_MAX_AGE_MS) continue
             Store.putOpen(this, task, it.getString("text"), it.optInt("n", 1), it.optJSONArray("choices") ?: org.json.JSONArray())
-            Notify.show(this, task, it.getString("text"), it.optInt("n", 1), it.optJSONArray("choices") ?: org.json.JSONArray())
+            Notify.show(this, task, it.getString("text"), it.optInt("n", 1))
         }
         if (newest == 0L) newest = serverNow   // 第一次、信箱是空的 → 從現在開始算
         if (newest != since) Store.setSince(this, newest)
         Store.setStatus(this, "${now()} 看過信箱" + (if (sent > 0) "，送出 $sent 個回答" else ""))
+        return true
     }
 
     private fun now() = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())

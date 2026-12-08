@@ -158,6 +158,24 @@ C.tick(dt.datetime(2026, 12, 11, 10, 30))
 check("到點照一般派工叫他", http("/chores/inbox?since=0", W)[1]["items"][-1]["text"] == "🧺 買貓砂")
 check("同一件投遞不會收兩次", len([x for x in C.load()["tasks"] if x["what"] == "買貓砂"]) == 1)
 
+# ── 長輪詢：手機等著，一有新家務馬上回（12-09 路人實測 44 秒太慢） ──
+import time as _t
+since_now = max([0] + [i["id"] for i in http("/chores/inbox?since=0", W)[1]["items"]])
+got = {}
+def phone_waits():
+    t0 = _t.time(); st, r = http(f"/chores/inbox?since={since_now}&wait=10", W); got["s"] = _t.time() - t0; got["r"] = r
+th = threading.Thread(target=phone_waits); th.start()
+_t.sleep(1.0)
+C.add("長輪詢測試", dt.datetime(2026, 12, 12, 12, 0)); C.tick(dt.datetime(2026, 12, 12, 12, 0))
+th.join(15)
+check("長輪詢：派了 → 等著的手機 2 秒內就收到（不用等 10 秒）", got.get("s", 99) < 2.5 and got["r"]["items"], got.get("s"))
+check("長輪詢：派的那件在信箱裡", any(i["text"] == "🧺 長輪詢測試" for i in http(f"/chores/inbox?since={since_now}", W)[1]["items"]))
+last = http("/chores/inbox?since=0", W)[1]["items"][-1]["id"]
+t0 = _t.time(); st, r = http(f"/chores/inbox?since={last}&wait=2", W)
+check("長輪詢：沒新東西 → 等滿 wait 才回空的", st == 200 and r["items"] == [] and 1.8 < _t.time() - t0 < 4, _t.time() - t0)
+check("wait 不是數字 → 400", http("/chores/inbox?wait=abc", W)[0] == 400)
+check("run 每 10 秒一圈", C.RUN_EVERY_S == 10)
+
 # ── 狀態 ──
 check("status 看得到手機多久前來過", C.get_answers(10 ** 15)["worker_s_ago"] is not None)
 check("伺服器沒設鑰匙 → 503，不會誰都能進", (server.TOKENS.update(worker=""), http("/chores/inbox", W)[0])[1] == 503)

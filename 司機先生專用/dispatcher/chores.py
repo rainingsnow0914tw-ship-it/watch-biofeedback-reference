@@ -19,7 +19,7 @@ r"""
     python chores.py list                 # 看任務本
     python chores.py cancel <id>          # 不用做了（他手機上那張也會消失）
     python chores.py tick                 # 收回答＋該叫的叫，跑一圈
-    python chores.py run                  # 一直跑（每 30 秒一圈，Ctrl+C 停）
+    python chores.py run                  # 一直跑（每 10 秒一圈，Ctrl+C 停）
     python chores.py status               # 他手機多久前來看過信箱
     python chores.py env                  # 印出 Cloud Run 要的 BOSS_TOKEN=…,WORKER_TOKEN=…,DROP_TOKEN=…（路線 B 用）
     python chores.py drop-key             # 印出給「想派工給你的人」的投遞鑰匙（只能投、什麼都讀不到）
@@ -41,6 +41,7 @@ BOOK = DIR / "tasks.json"
 LOG = DIR / "log.jsonl"
 REPORTS = DIR / "reports.jsonl"
 
+RUN_EVERY_S = 10   # run 多久一圈：收回答、收投遞、該叫的叫。12-09 路人實測 30 秒太慢，改 10。
 # 沒打勾多久再叫一次（分鐘）。long 另外算（long_gap）。
 GAP = {"normal": 30, "urgent": 10, "appliance": 20}
 KINDS = ("normal", "urgent", "appliance", "long")
@@ -369,11 +370,11 @@ def main(argv=None):
     elif o.cmd == "tick":
         print("\n".join(tick(now)) or "（沒事）")
     elif o.cmd == "run":
-        print("🧺 派工守著（每 30 秒一圈，Ctrl+C 停）")
+        print(f"🧺 派工守著（每 {RUN_EVERY_S} 秒一圈，Ctrl+C 停）")
         while True:
             for line in tick():
                 print(f"[{_now():%H:%M:%S}] {line}")
-            time.sleep(30)
+            time.sleep(RUN_EVERY_S)
     elif o.cmd == "env":
         c = cfg()
         if not c["boss_token"]:

@@ -7,66 +7,110 @@ import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
-import org.json.JSONArray
 
 /**
- * 家務通知：✅ 好了／🙅 做不到（講理由）／⏰ 晚點。
- * 三星錶（Galaxy Watch）會把手機通知「鏡像」過去，按鈕跟回覆理由一起帶（Google〈Notifications on Wear OS〉）。
- * 所以錶上不用裝任何東西。按鈕接 Service（getForegroundService），不接 BroadcastReceiver——Google 文件說橋接的按鈕不能用 receiver。
- * ⚠ 錶上真的長這樣要親手試過才算；作者只在 Galaxy Watch 上試，別的錶沒試。
+ * 家務通知：✅ 好了／🙅 做不到／⏰ 晚點。三星錶會把手機通知鏡像過去，按鈕一起帶，錶上不用裝東西。
+ * 按鈕接 Service（getForegroundService），不接 BroadcastReceiver——鏡像到錶上的按鈕不能用 receiver。
+ *
+ * 2026-12-09 第一位路人實測後改的（卡住紀錄表）：
+ *  · 三星只進通知欄、不跳出來（log：no Heads up : edgelighting enabled app）→ 加全螢幕卡片（TaskActivity）、
+ *    換一個震比較久的頻道（Android 的頻道建好後就改不了震動，只能開新的）。另外要請他把「通知彈出樣式」設成「詳細」（README）。
+ *  · 錶上按 🙅 跳出系統的建議回覆，他點了「好的」→ 電腦收到「做不到——『好的』」，意思顛倒。
+ *    → 全部通知關掉系統建議（setAllowSystemGeneratedContextualActions(false)）；🙅 改兩步：先按 🙅，再選理由或自己講。
+ *  · 按 ✅ 之後錶上什麼都沒有 → 回答真的送到信箱之後，跳一張會震一下的「✅ 已送出」。
  */
 object Notify {
-    const val CH_TASK = "task"
+    const val CH_TASK = "task2"          // 舊的 "task" 頻道震動太弱，刪掉換這個
+    const val CH_RECEIPT = "receipt"
     const val CH_SVC = "svc"
     const val KEY_REASON = "reason"
+    val REASONS = listOf("在忙，晚點做", "東西沒了")   // 錶上一張通知最多好按三顆，第三顆是「🎤 自己講」
+    private val BUZZ = longArrayOf(0, 700, 250, 700, 250, 700)
 
     fun channels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_TASK, "家裡派的家務", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "派給你的事：洗好了、該出門買東西、叫起床…"
-            enableVibration(true); vibrationPattern = longArrayOf(0, 400, 200, 400)
+        nm.deleteNotificationChannel("task")
+        nm.createNotificationChannel(NotificationChannel(CH_TASK, "派給你的家務", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "派給你的事：洗好了、該出門買東西、叫起床…（會跳出來、震三下）"
+            enableVibration(true); vibrationPattern = BUZZ
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_RECEIPT, "已送出的回條", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "你按了之後，確定送到了會震一下"
+            enableVibration(true); vibrationPattern = longArrayOf(0, 150)
         })
         nm.createNotificationChannel(NotificationChannel(CH_SVC, "信箱開著（可以關掉這個類別）", NotificationManager.IMPORTANCE_MIN))
     }
 
     fun id(task: String) = 1000 + (task.hashCode() and 0x7ffffff)
 
-    private fun answerIntent(ctx: Context, task: String, ans: String, req: Int): PendingIntent {
-        val i = Intent(ctx, MailboxService::class.java).setAction(MailboxService.ACT_ANSWER)
-            .putExtra("task", task).putExtra("ans", ans)
-        // 做不到那顆要收回覆文字 → MUTABLE；其他兩顆 IMMUTABLE
-        val flag = if (ans == "cant") PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getForegroundService(ctx, id(task) * 4 + req, i, flag or PendingIntent.FLAG_UPDATE_CURRENT)
-    }
+    fun serviceIntent(ctx: Context, task: String, ans: String, reason: String? = null): Intent =
+        Intent(ctx, MailboxService::class.java).setAction(MailboxService.ACT_ANSWER)
+            .putExtra("task", task).putExtra("ans", ans).apply { if (reason != null) putExtra("reason", reason) }
 
-    fun show(ctx: Context, task: String, text: String, n: Int, choices: JSONArray) {
-        val cs = (0 until choices.length()).map { choices.getString(it) }.toTypedArray<CharSequence>()
-        val reason = RemoteInput.Builder(KEY_REASON).setLabel("為什麼做不到？（講或點一個）")
-            .setChoices(cs).setAllowFreeFormInput(true).build()
-        val done = Notification.Action.Builder(null, "✅ 好了", answerIntent(ctx, task, "done", 1)).build()
-        val cant = Notification.Action.Builder(null, "🙅 做不到", answerIntent(ctx, task, "cant", 2))
-            .addRemoteInput(reason).setAllowGeneratedReplies(false).build()
-        val later = Notification.Action.Builder(null, "⏰ 晚點", answerIntent(ctx, task, "later", 3)).build()
-        val open = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val nb = Notification.Builder(ctx, CH_TASK)
-            .setSmallIcon(android.R.drawable.ic_menu_agenda)
-            .setContentTitle(if (n > 1) "第 $n 次提醒" else "派了一件事給你")
+    private fun pi(ctx: Context, i: Intent, req: Int, mutable: Boolean = false): PendingIntent =
+        PendingIntent.getForegroundService(ctx, req, i,
+            (if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE) or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun base(ctx: Context, ch: String) = Notification.Builder(ctx, ch)
+        .setSmallIcon(android.R.drawable.ic_menu_agenda)
+        .setAllowSystemGeneratedContextualActions(false)     // 不要系統自己加「好的」「謝謝」這種建議
+
+    /** 新家務：會跳出來（全螢幕卡片／彈出）、震三下，三顆鈕。 */
+    fun show(ctx: Context, task: String, text: String, n: Int) {
+        val k = id(task) * 8
+        val done = Notification.Action.Builder(null, "✅ 好了", pi(ctx, serviceIntent(ctx, task, "done"), k + 1)).build()
+        val cant = Notification.Action.Builder(null, "🙅 做不到", pi(ctx, serviceIntent(ctx, task, "cant_ask"), k + 2)).build()
+        val later = Notification.Action.Builder(null, "⏰ 晚點", pi(ctx, serviceIntent(ctx, task, "later"), k + 3)).build()
+        val card = PendingIntent.getActivity(ctx, k + 4,
+            Intent(ctx, TaskActivity::class.java).putExtra("task", task).putExtra("text", text).putExtra("n", n)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val nb = base(ctx, CH_TASK)
+            .setContentTitle(if (n > 1) "🧺 第 $n 次提醒" else "🧺 派了一件事給你")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_REMINDER)
-            .setContentIntent(open)
-            .setOnlyAlertOnce(false)          // 每次再叫都要震
-            .setAutoCancel(false).setOngoing(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(card)
+            .setFullScreenIntent(card, true)    // 螢幕關著／鎖著 → 直接亮起來顯示大卡片；用著手機 → 跳出來
+            .setOnlyAlertOnce(false)            // 每次再叫都要震
+            .setAutoCancel(false)
             .addAction(done).addAction(cant).addAction(later)
         ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
     }
 
-    /** 按完先換成「收到」，幾秒後自己消失（不換的話回覆理由那格會一直轉圈）。 */
-    fun ack(ctx: Context, task: String, line: String) {
-        val nb = Notification.Builder(ctx, CH_TASK)
-            .setSmallIcon(android.R.drawable.ic_menu_agenda)
-            .setContentTitle("收到了 💜").setContentText(line)
-            .setOnlyAlertOnce(true).setTimeoutAfter(8_000).setAutoCancel(true)
+    /** 按了 🙅 之後的第二張：選理由，或自己講（語音／打字）。不給系統建議回覆，免得「好的」變成理由。 */
+    fun askReason(ctx: Context, task: String, what: String) {
+        val k = id(task) * 8
+        val acts = REASONS.mapIndexed { i, r ->
+            Notification.Action.Builder(null, r, pi(ctx, serviceIntent(ctx, task, "cant", r), k + 5 + i)).build()
+        }
+        val speak = Notification.Action.Builder(null, "🎤 自己講",
+            pi(ctx, serviceIntent(ctx, task, "cant"), k + 7, mutable = true))
+            .addRemoteInput(RemoteInput.Builder(KEY_REASON).setLabel("為什麼做不到？").setAllowFreeFormInput(true).build())
+            .setAllowGeneratedReplies(false)
+            .build()
+        val nb = base(ctx, CH_TASK)
+            .setContentTitle("🙅 為什麼做不到？")
+            .setContentText("$what（2 分鐘沒選就當沒說理由）")
+            .setOnlyAlertOnce(true)
+            .setTimeoutAfter(MailboxService.CANT_WAIT_MS + 30_000)
+            .addAction(acts[0]).addAction(acts[1]).addAction(speak)
+        ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
+    }
+
+    /** 按下去當下：先換成「送出中…」（不換的話回覆那格會一直轉圈）。 */
+    fun sending(ctx: Context, task: String, line: String) {
+        val nb = base(ctx, CH_RECEIPT).setContentTitle("送出中…").setContentText(line)
+            .setOnlyAlertOnce(true).setTimeoutAfter(60_000).setAutoCancel(true)
+        ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
+    }
+
+    /** 確定送到信箱了：震一下、留 20 秒。錶上也看得到。 */
+    fun receipt(ctx: Context, task: String, line: String) {
+        val nb = base(ctx, CH_RECEIPT).setContentTitle("已送出 💜").setContentText(line)
+            .setOnlyAlertOnce(false).setTimeoutAfter(20_000).setAutoCancel(true)
         ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
     }
 

@@ -47,17 +47,31 @@ object Store {
         p(ctx).edit().putString("outbox", keep.toString()).apply()
     }
 
+    /** 按了 🙅、還在等他選理由的：task → {t, what}。2 分鐘沒選就當「沒說理由」送出（MailboxService）。 */
+    @Synchronized fun pendingCant(ctx: Context): JSONObject = JSONObject(p(ctx).getString("pcant", "{}")!!)
+    @Synchronized fun putPendingCant(ctx: Context, task: String, what: String) {
+        val o = pendingCant(ctx); o.put(task, JSONObject().put("t", System.currentTimeMillis()).put("what", what))
+        p(ctx).edit().putString("pcant", o.toString()).apply()
+    }
+    @Synchronized fun takePendingCant(ctx: Context, task: String): JSONObject? {
+        val o = pendingCant(ctx); val v = o.optJSONObject(task) ?: return null
+        o.remove(task); p(ctx).edit().putString("pcant", o.toString()).apply(); return v
+    }
+
+    fun textOf(ctx: Context, task: String): String = open(ctx).optJSONObject(task)?.optString("text") ?: ""
+
     // ── 跟信箱講話 ──
-    private fun open(ctx: Context, path: String, method: String): HttpURLConnection =
+    private fun open(ctx: Context, path: String, method: String, readMs: Int = 15_000): HttpURLConnection =
         (URL(url(ctx) + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 10_000; readTimeout = 15_000
+            connectTimeout = 10_000; readTimeout = readMs
             setRequestProperty("Authorization", "Bearer ${token(ctx)}")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
 
-    fun get(ctx: Context, path: String): JSONObject {
-        val c = open(ctx, path, "GET")
+    /** readMs：長輪詢（?wait=25）要給比 25 秒長的讀取逾時。 */
+    fun get(ctx: Context, path: String, readMs: Int = 15_000): JSONObject {
+        val c = open(ctx, path, "GET", readMs)
         try {
             if (c.responseCode != 200) throw RuntimeException("信箱回 ${c.responseCode}")
             return JSONObject(c.inputStream.bufferedReader(Charsets.UTF_8).readText())

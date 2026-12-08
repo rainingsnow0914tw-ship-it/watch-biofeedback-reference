@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.chores"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-first"
+        versionCode = 2
+        versionName = "0.2-after-first-tourist"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {

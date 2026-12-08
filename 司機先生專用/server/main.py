@@ -3,7 +3,7 @@
 """
 🧺 家務信箱 Chores mailbox —— 很小的 Flask 伺服器，只當「信箱」，不做任何判斷。
 
-    派工的電腦 ──POST /chores──▶  信箱  ◀──GET /chores/inbox── 做事的人的手機（每 30 秒來看一次）
+    派工的電腦 ──POST /chores──▶  信箱  ◀──GET /chores/inbox── 做事的人的手機（長輪詢：等著，一有就回）
     派工的電腦 ◀─GET /chores/answers─ 信箱 ◀─POST /chores/answer── 他按了 ✅／🙅＋理由／⏰
 
 三把鑰匙（Bearer token），互相打不開對方的門：
@@ -33,6 +33,8 @@ ANSWERS = ("done", "cant", "later")
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024      # 一則家務、一個回答都很小；太大的直接拒絕
 _lock = threading.Lock()
+_new = threading.Condition()          # 有新家務時叫醒正在等的手機（長輪詢）
+LONG_POLL_MAX_S = 25
 _q: dict[str, list] = {"chores": [], "answers": [], "drops": []}
 _seen = {"worker": 0.0}
 TOKENS = {"boss": os.environ.get("BOSS_TOKEN", ""), "worker": os.environ.get("WORKER_TOKEN", ""),
@@ -60,6 +62,9 @@ def _push(kind: str, item: dict) -> dict:
         q.append(item)
         cutoff = now_ms - TTL_S * 1000
         _q[kind] = [x for x in q if x["t_relay"] >= cutoff][-MAX_ITEMS:]
+    if kind == "chores":
+        with _new:
+            _new.notify_all()
     return item
 
 
@@ -111,8 +116,20 @@ def post_chore():
 
 @app.get("/chores/inbox")
 def inbox():
+    """手機來看信箱。帶 ?wait=25＝長輪詢：沒東西就先等著，一有新家務馬上回（不用等下一個 30 秒）。
+    2026-12-09 路人實測：每 30 秒問一次，手機平均晚 44 秒才跳。"""
     _auth("worker")
+    try:
+        wait = max(0, min(int(request.args.get("wait", "0") or "0"), LONG_POLL_MAX_S))
+    except ValueError:
+        abort(400, "wait 要是整數")
+    _seen["worker"] = time.time()
+    deadline = time.time() + wait
     items = _since("chores")
+    while not items and time.time() < deadline:
+        with _new:
+            _new.wait(timeout=min(1.0, max(0.0, deadline - time.time())))   # 每秒也自己看一次，不怕漏叫
+        items = _since("chores")
     _seen["worker"] = time.time()
     return jsonify(ok=True, now=int(time.time() * 1000), items=items)
 

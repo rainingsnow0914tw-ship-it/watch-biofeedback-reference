@@ -7,6 +7,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.app.NotificationManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputType
@@ -48,6 +52,7 @@ class MainActivity : Activity() {
             textSize = 16f; setPadding(0, 16, 0, 24)
         })
         setupBox(col)
+        popupBox(col)
         val open = Store.open(this)
         if (Store.configured(this) && open.length() == 0)
             col.addView(TextView(this).apply { text = "現在沒有要做的事 🎉"; textSize = 18f; setPadding(0, 24, 0, 0) })
@@ -114,11 +119,26 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 畫面上的鈕：做不到要講理由請在通知上按（RemoteInput 只在通知上有）；這裡送「沒說理由」。 */
+    /** 畫面上的鈕。🙅 跟大卡片一樣先問理由。 */
     private fun press(task: String, ans: String) {
-        startForegroundService(Intent(this, MailboxService::class.java).setAction(MailboxService.ACT_ANSWER)
-            .putExtra("task", task).putExtra("ans", ans))
+        if (ans == "cant") {
+            TaskActivity.askReason(this, task, Store.textOf(this, task)) { window.decorView.postDelayed({ draw() }, 300) }
+            return
+        }
+        startForegroundService(Notify.serviceIntent(this, task, ans))
         window.decorView.postDelayed({ draw() }, 300)
+    }
+
+    /** Android 14 以上，「跳出大卡片」要使用者自己允許；沒允許只會是一般的通知。 */
+    private fun popupBox(col: LinearLayout) {
+        if (Build.VERSION.SDK_INT < 34) return
+        if (getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) return
+        col.addView(Button(this).apply {
+            text = "📣 允許家務「跳出大卡片」（不然只會進通知欄）"; isAllCaps = false
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+            }
+        })
     }
 
     companion object { private var editing = false }

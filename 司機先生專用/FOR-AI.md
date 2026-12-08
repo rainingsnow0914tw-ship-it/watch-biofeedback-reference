@@ -19,9 +19,11 @@
 ## 2. 照 README 的路線 A，一步一步，每步都驗
 
 每一步 README 都寫了「✅ 成功長什麼樣」。**看到那個樣子才往下一步。** 沒看到就停在那一步解決，不要往下跳。
-最重要的兩個檢查點：
+**先講會卡最久的一件事**：Android Studio 新版內建 Java 25，這個專案（Gradle 8.14.3）要 **JDK 21**。錯誤訊息只會印一行像 `25.0.4.1` 的版本號——看到這種就是 JDK 版本，去 Gradle JDK 換 21，或用 JDK 21 跑 `gradlew assembleDebug`。
 
-- 第 4 步：**手機瀏覽器**打開 `http://<電腦IP>:8080/health` 看得到 `{"boss":true,"ok":true,"worker":true}`。這一步不過，後面全部不會過。原因九成是 Windows 防火牆或不同 Wi-Fi。
+最重要的檢查點：
+
+- 第 4 步：**手機瀏覽器**打開 `http://<電腦IP>:8080/health` 看得到 `{"boss":true,"drop":true,"ok":true,"worker":true}`。這一步不過，後面全部不會過。原因九成是 Windows 防火牆或不同 Wi-Fi。
 - 第 6 步：`python dispatcher/chores.py status` 說「手機 N 秒前來看過信箱」。
 
 ## 3. 你可以替他做的、不可以替他做的

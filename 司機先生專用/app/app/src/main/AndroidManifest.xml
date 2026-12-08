@@ -9,6 +9,8 @@
     <!-- specialUse：Android 15 的 dataSync 一天只能跑 6 小時、開機也不能自己起來；信箱要整天開著，只能用這個。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 家務跳出來的大卡片（全螢幕通知）。Android 14 以上要使用者在 App 裡按一下允許。 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
         android:label="家務派工"
@@ -26,6 +28,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".TaskActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
 
         <service
             android:name=".MailboxService"

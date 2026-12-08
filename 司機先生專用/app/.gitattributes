@@ -1,0 +1,4 @@
+# gradlew 一定要 LF，不然 Mac／Linux 跑 ./gradlew 會報 /bin/sh^M
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
