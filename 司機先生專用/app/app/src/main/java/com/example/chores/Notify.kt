@@ -57,7 +57,7 @@ object Notify {
         .setAllowSystemGeneratedContextualActions(false)     // 不要系統自己加「好的」「謝謝」這種建議
 
     /** 新家務：會跳出來（全螢幕卡片／彈出）、震三下，三顆鈕。 */
-    fun show(ctx: Context, task: String, text: String, n: Int) {
+    fun show(ctx: Context, task: String, text: String, n: Int, localOnly: Boolean = false) {
         val k = id(task) * 8
         val done = Notification.Action.Builder(null, "✅ 好了", pi(ctx, serviceIntent(ctx, task, "done"), k + 1)).build()
         val cant = Notification.Action.Builder(null, "🙅 做不到", pi(ctx, serviceIntent(ctx, task, "cant_ask"), k + 2)).build()
@@ -76,6 +76,7 @@ object Notify {
             .setFullScreenIntent(card, true)    // 螢幕關著／鎖著 → 直接亮起來顯示大卡片；用著手機 → 跳出來
             .setOnlyAlertOnce(false)            // 每次再叫都要震
             .setAutoCancel(false)
+            .setLocalOnly(localOnly)            // 錶上已經有我們自己的大卡片 → 這張不要再鏡像過去
             .addAction(done).addAction(cant).addAction(later)
         ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
     }
@@ -112,6 +113,31 @@ object Notify {
         val nb = base(ctx, CH_RECEIPT).setContentTitle("已送出 💜").setContentText(line)
             .setOnlyAlertOnce(false).setTimeoutAfter(20_000).setAutoCancel(true)
         ctx.getSystemService(NotificationManager::class.java).notify(id(task), nb.build())
+    }
+
+    /** ⌚ 沒有錶（或錶沒接上）時，電腦阿寶的回答／Claude 的問題就放手機通知。問題的選項變成按鈕，也可以打字。 */
+    fun talk(ctx: Context, card: org.json.JSONObject) {
+        val askId = card.optString("ask_id")
+        val tag = if (askId.isNotEmpty()) "talk-$askId" else "talk-${System.currentTimeMillis()}"
+        val nb = base(ctx, CH_TASK)
+            .setContentTitle(when (card.optString("kind")) { "ask" -> "⌚ Claude 問你"; "note" -> "⌚ 阿寶"; else -> "⌚ 阿寶回你" })
+            .setContentText(card.optString("text"))
+            .setStyle(Notification.BigTextStyle().bigText(card.optString("text")))
+            .setAutoCancel(true)
+        if (card.optString("kind") == "ask" && askId.isNotEmpty()) {
+            val ch = card.optJSONArray("choices") ?: org.json.JSONArray()
+            for (i in 0 until minOf(ch.length(), 2)) {
+                val label = ch.getString(i)
+                nb.addAction(Notification.Action.Builder(null, label, pi(ctx,
+                    Intent(ctx, MailboxService::class.java).setAction(MailboxService.ACT_ANSWER).putExtra("ask_id", askId).putExtra("answer", label),
+                    id(tag) * 8 + 1 + i)).build())
+            }
+            nb.addAction(Notification.Action.Builder(null, "🎤 講",
+                pi(ctx, Intent(ctx, MailboxService::class.java).setAction(MailboxService.ACT_ANSWER).putExtra("ask_id", askId), id(tag) * 8 + 5, mutable = true))
+                .addRemoteInput(RemoteInput.Builder(KEY_REASON).setLabel("回答 Claude").setAllowFreeFormInput(true).build())
+                .setAllowGeneratedReplies(false).build())
+        }
+        ctx.getSystemService(NotificationManager::class.java).notify(id(tag), nb.build())
     }
 
     fun cancel(ctx: Context, task: String) = ctx.getSystemService(NotificationManager::class.java).cancel(id(task))

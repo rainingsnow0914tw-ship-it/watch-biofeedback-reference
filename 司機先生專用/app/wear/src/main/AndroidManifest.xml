@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ⌚ 錶上阿寶：按兩下側鍵 → 講一句 → 電腦上的 Claude 回你；電腦的 Claude 有事問你 → 錶震、跳卡片、唸出來。
+     不讀任何身體資料、不用三星 SDK。權限就下面這幾個。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:name="android.hardware.type.watch" />
+    <!-- 錶自己把聲音變字（系統的語音辨識），不錄音檔、不傳聲音 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 讓卡片在背景也能跳出來。Galaxy Watch（Android 14）背景開畫面會被擋，連全螢幕通知都擋；
+         有這個權限才放行。要用 adb 授一次：adb shell appops set com.example.chores SYSTEM_ALERT_WINDOW allow -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application
+        android:label="阿寶"
+        android:icon="@android:drawable/ic_btn_speak_now"
+        android:allowBackup="false">
+
+        <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
+
+        <!-- 按兩下側鍵要指定的就是這個（三星：設定 → 進階功能 → 自訂按鍵 → 按兩下 → 阿寶） -->
+        <activity
+            android:name=".TalkActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".CardActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <service
+            android:name=".WatchListener"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/card" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/ack" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

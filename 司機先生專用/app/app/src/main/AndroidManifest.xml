@@ -47,6 +47,20 @@
                 android:value="家務提醒信箱：每 30 秒問一次家裡的信箱有沒有新家務，讓通知準時跳出來" />
         </service>
 
+        <!-- ⌚ 錶傳來的話／回答（Wear 資料層） -->
+        <service
+            android:name=".PhoneListener"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/talk" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/chore" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

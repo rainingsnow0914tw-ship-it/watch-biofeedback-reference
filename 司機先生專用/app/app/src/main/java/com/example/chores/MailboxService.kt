@@ -48,6 +48,17 @@ class MailboxService : Service() {
     }
 
     private fun answer(i: Intent) {
+        // ⌚ 手機通知上回答 Claude 的問題（沒有錶、或錶沒接上時才會走到這裡）
+        i.getStringExtra("ask_id")?.let { askId ->
+            val ans = (i.getStringExtra("answer")
+                ?: RemoteInput.getResultsFromIntent(i)?.getCharSequence(Notify.KEY_REASON)?.toString() ?: "").trim()
+            if (ans.isEmpty()) return
+            Store.addOutbox(this, JSONObject().put("path", "/talk/answer").put("ask_id", askId).put("answer", ans)
+                .put("t_phone", System.currentTimeMillis()))
+            Notify.sending(this, "talk-$askId", ans)
+            thread(name = "chores-send") { try { flush() } catch (_: Exception) { } }
+            return
+        }
         val task = i.getStringExtra("task") ?: return
         val ans = i.getStringExtra("ans") ?: return
         val what = Store.textOf(this, task).removePrefix("🧺 ").ifEmpty { Store.pendingCant(this).optJSONObject(task)?.optString("what") ?: "" }
@@ -77,8 +88,10 @@ class MailboxService : Service() {
         try {
             for (k in 0 until out.length()) {
                 val a = out.getJSONObject(k)
-                Store.post(this, "/chores/answer", a)
+                val path = a.optString("path", "/chores/answer")
+                Store.post(this, path, a)
                 sent++
+                if (path != "/chores/answer") { if (path == "/talk/answer") Notify.receipt(this, "talk-${a.optString("ask_id")}", "已回答：${a.optString("answer")}"); continue }
                 val what = a.optString("what")
                 Notify.receipt(this, a.getString("task"), when (a.getString("ans")) {
                     "done" -> "✅ 好了：$what"
@@ -130,15 +143,27 @@ class MailboxService : Service() {
             val id = it.getLong("id"); if (id <= since) continue
             newest = maxOf(newest, id)
             val task = it.getString("task")
+            if (it.optString("type") == "talk") { talk(it); continue }
             if (it.optBoolean("cancel")) { Store.removeOpen(this, task); Store.takePendingCant(this, task); Notify.cancel(this, task); continue }
             if (since == 0L && serverNow - it.optLong("t_relay", id) > FIRST_RUN_MAX_AGE_MS) continue
             Store.putOpen(this, task, it.getString("text"), it.optInt("n", 1), it.optJSONArray("choices") ?: org.json.JSONArray())
-            Notify.show(this, task, it.getString("text"), it.optInt("n", 1))
+            // ⌚ 有錶就叫醒錶（震、跳卡片、唸）；手機上的通知只留在手機，免得錶震兩次
+            val onWatch = WearLink.sendCard(this, JSONObject().put("kind", "chore").put("task", task)
+                .put("text", it.getString("text").removePrefix("🧺 ")).put("n", it.optInt("n", 1)).put("speak", true))
+            Notify.show(this, task, it.getString("text"), it.optInt("n", 1), localOnly = onWatch)
         }
         if (newest == 0L) newest = serverNow   // 第一次、信箱是空的 → 從現在開始算
         if (newest != since) Store.setSince(this, newest)
         Store.setStatus(this, "${now()} 看過信箱" + (if (sent > 0) "，送出 $sent 個回答" else ""))
         return true
+    }
+
+    /** ⌚ 電腦上的阿寶／Claude 傳來的：回答、問題、通知。先給錶；沒有錶就給手機通知。 */
+    private fun talk(it: JSONObject) {
+        val card = JSONObject().put("kind", it.optString("kind")).put("text", it.optString("text"))
+            .put("ask_id", it.optString("ask_id")).put("choices", it.optJSONArray("choices") ?: org.json.JSONArray())
+            .put("speak", it.optBoolean("speak", true))
+        if (!WearLink.sendCard(this, card)) Notify.talk(this, card)
     }
 
     private fun now() = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())

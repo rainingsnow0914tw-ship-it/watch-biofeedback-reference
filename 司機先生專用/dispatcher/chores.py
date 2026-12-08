@@ -137,7 +137,7 @@ def new_id(now: dt.datetime, taken=()) -> str:
 
 
 # ─────────────── 跟信箱講話（測試時可以換掉這三個） ───────────────
-def _req(path: str, body: dict | None = None) -> dict:
+def _req(path: str, body: dict | None = None, timeout: float = 15) -> dict:
     c = cfg()
     if not c["url"] or not c["boss_token"]:
         raise RuntimeError("還沒設定：先跑 python chores.py init --url <信箱網址>")
@@ -145,7 +145,7 @@ def _req(path: str, body: dict | None = None) -> dict:
     r = urllib.request.Request(c["url"].rstrip("/") + path, data=data, method="POST" if data else "GET",
                                headers={"Authorization": f"Bearer {c['boss_token']}",
                                         "Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(r, timeout=15) as resp:
+    with urllib.request.urlopen(r, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

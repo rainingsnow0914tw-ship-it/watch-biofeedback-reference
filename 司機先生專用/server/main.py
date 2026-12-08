@@ -35,7 +35,7 @@ app.config["MAX_CONTENT_LENGTH"] = 16 * 1024      # 一則家務、一個回答�
 _lock = threading.Lock()
 _new = threading.Condition()          # 有新家務時叫醒正在等的手機（長輪詢）
 LONG_POLL_MAX_S = 25
-_q: dict[str, list] = {"chores": [], "answers": [], "drops": []}
+_q: dict[str, list] = {"chores": [], "answers": [], "drops": [], "heard": [], "talk_ans": []}
 _seen = {"worker": 0.0}
 TOKENS = {"boss": os.environ.get("BOSS_TOKEN", ""), "worker": os.environ.get("WORKER_TOKEN", ""),
           "drop": os.environ.get("DROP_TOKEN", "")}
@@ -62,9 +62,8 @@ def _push(kind: str, item: dict) -> dict:
         q.append(item)
         cutoff = now_ms - TTL_S * 1000
         _q[kind] = [x for x in q if x["t_relay"] >= cutoff][-MAX_ITEMS:]
-    if kind == "chores":
-        with _new:
-            _new.notify_all()
+    with _new:
+        _new.notify_all()                # 叫醒在等的人（手機等家務／回答，電腦等他說的話）
     return item
 
 
@@ -76,6 +75,21 @@ def _since(kind: str) -> list:
     cutoff = int(time.time() * 1000) - TTL_S * 1000
     with _lock:
         return [dict(x) for x in _q[kind] if x["id"] > since and x["t_relay"] >= cutoff]
+
+
+def _wait_since(kind: str) -> list:
+    """長輪詢：?wait=N（最多 25 秒）。沒東西就等，一有就回；每秒也自己看一次，不怕漏。"""
+    try:
+        wait = max(0, min(int(request.args.get("wait", "0") or "0"), LONG_POLL_MAX_S))
+    except ValueError:
+        abort(400, "wait 要是整數")
+    deadline = time.time() + wait
+    items = _since(kind)
+    while not items and time.time() < deadline:
+        with _new:
+            _new.wait(timeout=min(1.0, max(0.0, deadline - time.time())))
+        items = _since(kind)
+    return items
 
 
 def _body() -> dict:
@@ -119,17 +133,8 @@ def inbox():
     """手機來看信箱。帶 ?wait=25＝長輪詢：沒東西就先等著，一有新家務馬上回（不用等下一個 30 秒）。
     2026-12-09 路人實測：每 30 秒問一次，手機平均晚 44 秒才跳。"""
     _auth("worker")
-    try:
-        wait = max(0, min(int(request.args.get("wait", "0") or "0"), LONG_POLL_MAX_S))
-    except ValueError:
-        abort(400, "wait 要是整數")
     _seen["worker"] = time.time()
-    deadline = time.time() + wait
-    items = _since("chores")
-    while not items and time.time() < deadline:
-        with _new:
-            _new.wait(timeout=min(1.0, max(0.0, deadline - time.time())))   # 每秒也自己看一次，不怕漏叫
-        items = _since("chores")
+    items = _wait_since("chores")
     _seen["worker"] = time.time()
     return jsonify(ok=True, now=int(time.time() * 1000), items=items)
 
@@ -190,6 +195,84 @@ def drop():
 def drops():
     _auth("boss")
     return jsonify(ok=True, drops=_since("drops"))
+
+
+# ─────────────── ⌚ 錶上阿寶：他對錶講一句 ⇄ 電腦上的 Claude ───────────────
+# 錶 →（藍牙）→ 手機 App → POST /talk/say（手機鑰匙）→ 電腦 watch_brain.py 長輪詢 GET /talk/heard（電腦鑰匙）
+# 電腦 → POST /talk/out（電腦鑰匙）→ 跟家務同一個收件匣（type=talk）→ 手機 → 叫醒錶：震、跳卡片、唸出來
+# 電腦的 Claude 問他（watch_ask.py）→ /talk/out kind=ask → 錶上按鈕／講 → POST /talk/answer → 電腦 GET /talk/answers
+TALK_KINDS = ("reply", "ask", "note")
+
+
+@app.post("/talk/say")
+def talk_say():
+    """他對錶講的一句：{text, t_phone}。手機逾時重送 → 用 t_phone 去重。"""
+    _auth("worker")
+    d = _body()
+    text = _short(d.get("text"), 500)
+    if not text:
+        abort(400, "要有 text")
+    try:
+        t_phone = int(d.get("t_phone") or 0)
+    except (TypeError, ValueError):
+        abort(400, "t_phone 要是整數")
+    with _lock:
+        old = next((x for x in _q["heard"] if t_phone and x.get("t_phone") == t_phone), None)
+    item = old or _push("heard", {"text": text, "t_phone": t_phone})
+    _seen["worker"] = time.time()
+    return jsonify(ok=True, id=item["id"], dup=bool(old))
+
+
+@app.get("/talk/heard")
+def talk_heard():
+    _auth("boss")
+    return jsonify(ok=True, heard=_wait_since("heard"))
+
+
+@app.post("/talk/out")
+def talk_out():
+    """電腦 → 錶：{kind: reply|ask|note, text, to?, ask_id?, choices[]?, speak?}。
+    reply＝回答他問的（to＝他那句的 id）；ask＝Claude 問他（ask_id，錶上變按鈕）；note＝通知一句（例如 Claude 做完了）。"""
+    _auth("boss")
+    d = _body()
+    kind, text = _short(d.get("kind"), 8), _short(d.get("text"), 400)
+    if kind not in TALK_KINDS or not text:
+        abort(400, "kind 要是 reply／ask／note，要有 text")
+    raw = d.get("choices") if isinstance(d.get("choices"), list) else []
+    choices = [_short(c, 24) for c in raw[:4] if _short(c, 24)]
+    ask_id = _short(d.get("ask_id"), 40)
+    if kind == "ask" and not ask_id:
+        abort(400, "ask 要有 ask_id")
+    item = _push("chores", {"type": "talk", "kind": kind, "text": text, "to": _short(d.get("to"), 20),
+                            "ask_id": ask_id, "choices": choices, "speak": bool(d.get("speak", True)),
+                            "task": f"talk-{ask_id or int(time.time() * 1000)}"})
+    return jsonify(ok=True, id=item["id"])
+
+
+@app.post("/talk/answer")
+def talk_answer():
+    """他在錶上回答 Claude 的問題：{ask_id, answer, t_phone}。"""
+    _auth("worker")
+    d = _body()
+    ask_id, ans = _short(d.get("ask_id"), 40), _short(d.get("answer"), 300)
+    if not ask_id or not ans:
+        abort(400, "要有 ask_id、answer")
+    try:
+        t_phone = int(d.get("t_phone") or 0)
+    except (TypeError, ValueError):
+        abort(400, "t_phone 要是整數")
+    with _lock:
+        dup = bool(t_phone) and any(x["ask_id"] == ask_id and x.get("t_phone") == t_phone for x in _q["talk_ans"])
+    if not dup:
+        _push("talk_ans", {"ask_id": ask_id, "answer": ans, "t_phone": t_phone})
+    _seen["worker"] = time.time()
+    return jsonify(ok=True, dup=dup)
+
+
+@app.get("/talk/answers")
+def talk_answers():
+    _auth("boss")
+    return jsonify(ok=True, answers=_wait_since("talk_ans"))
 
 
 # ─────────────── 本機跑 ───────────────

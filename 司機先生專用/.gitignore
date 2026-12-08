@@ -9,3 +9,4 @@ app/build/
 app/app/build/
 *.apk
 __pycache__/
+app/wear/build/

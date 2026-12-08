@@ -23,7 +23,7 @@
 
 - **兩把鑰匙（＋一把選配）**：電腦一把、手機一把，互相打不開對方的門。手機那把就算被別人拿到，也派不了工、看不到回答。
   想讓家人用他們自己的系統派工給你，可以再發一把**只能投遞**的鑰匙（見「讓家人／別人派工給你」）。
-- **它不收任何東西**：App 只有 6 個權限（網路、通知、前景服務×2、開機啟動、跳出大卡片）。沒有定位、沒有麥克風、沒有讀別的 App。
+- **它不收任何東西**：手機 App 只有 6 個權限（網路、通知、前景服務×2、開機啟動、跳出大卡片）；錶 App 只有麥克風（錶自己把聲音變字）、震動、通知、跳出畫面。沒有定位、沒有麥克風、沒有讀別的 App。
 - **睡覺不叫**：預設 00:00–09:00 不叫（`dispatcher/config.json` 的 `quiet` 可以改）。
 - **語氣中性**：不跟做事的人說「有人在等」，也不跟派工的人說「他又沒做」。
 
@@ -84,7 +84,7 @@ pip install -r server/requirements.txt
 ✅ 成功：最後一行有 `Successfully installed flask …`（或 `Requirement already satisfied`）。
 ❌ `pip` 找不到 → Python 沒裝好，或裝的時候沒勾「Add to PATH」。重裝 Python 並勾起來。
 
-（想先確定程式本身沒壞，可以跑 `python test_chores.py`，最後一行要是 `56 過、0 沒過`。）
+（想先確定程式本身沒壞，可以跑 `python test_chores.py`，最後一行要是 `56 過、0 沒過`；錶上阿寶那部分是 `python test_watch.py`。）
 
 **Mac／Linux**：下面所有的 `python` 換成 `python3`、`pip` 換成 `pip3`。
 
@@ -294,6 +294,119 @@ curl -X POST http://192.168.0.23:8080/chores/drop -H "Authorization: Bearer <投
 
 ---
 
+## ⌚ 錶上阿寶：對錶講一句，電腦上的 Claude 回你
+
+> 第一位路人試完家務之後說：「我以為可以用手錶直接操作我的電腦……還可以呼叫阿寶……幫我查東西通知我。」這一章就是這個。
+
+**做好之後長這樣**
+- **你問它**：按兩下錶的側鍵 → 「🎤 我在聽…」→ 講「台北明天會下雨嗎」→ 「阿寶在查…」，手可以放下 → 十幾到三十秒後**錶震、跳卡片、唸出來**：「明天台北以陰雨為主…出門記得帶傘。」
+- **電腦上的 Claude 問你**：你在電腦上開著 Claude Code，人走開了 → Claude 要執行指令／改檔／出選擇題 → **錶震、跳卡片、唸**：「Claude 想要執行：安裝套件，可以嗎？」→ 按 **✅ 可以／🙅 不行** 或 🎤 講 → 電腦那邊接著跑。
+- **家務**：派給你的家務也改成錶上的大卡片（震、跳、唸、三顆鈕）。
+- **只做簡單的**：錶上的回答最多兩句；太複雜的它會說「這個要回電腦看」，完整內容寫在電腦的 `dispatcher/data/brain_log.md`。
+
+```
+ 錶（按兩下側鍵、講話）⇄ 藍牙 ⇄ 手機「家務派工」App ⇄ 信箱 ⇄ 電腦：watch_brain.py → claude -p（你自己的 Claude）
+                                                              ⇄ 電腦：watch_ask.py ← Claude Code 的 hook
+```
+- 錶不用一整天連網：手機 App 本來就整天等信箱，有東西才叫醒錶（Google 的 Wear 資料層）。
+- 用的是**你自己的 Claude Code 登入**（`claude -p`），不另外要 API 金鑰。一天最多 50 句（可以改）。
+- **預設只查不動**：電腦上的 Claude 只開「搜尋網路、讀網頁、讀檔案」。要讓它從錶上動你的電腦，自己改 `brain_tools`（見下面設定），後果自己負責。
+
+**實話**：電腦這一端有自動測試（`test_watch.py`），作者也用真的 Claude 試過「現在幾點」「台北明天天氣」（14～30 秒回來）。**錶 App 編譯過、還沒在真的錶上跑過**——你可能是第一個，卡住請記進 [`卡住紀錄表.md`](卡住紀錄表.md)。
+
+### 你需要（在家務那套已經能用的前提下）
+| 東西 | 為什麼 |
+|---|---|
+| 三星 Galaxy Watch，已經用 Galaxy Wearable 跟手機配好 | 錶上的 App 要透過手機收發 |
+| 電腦上裝好 **Claude Code**，終端機打 `claude` 能用、已登入 | 錶上的問題是它在回答 |
+| 手機和錶都用**同一台電腦**編、裝 | 錶跟手機的 App 要同一把簽名，才講得上話 |
+
+### 第 W1 步｜先在電腦上試腦袋（不用錶）
+
+```text
+python dispatcher/watch_brain.py --ask "現在幾點"
+```
+✅ 十幾秒後印出一句中文回答。❌ 「找不到 Claude Code」→ 先把 Claude Code 裝好、登入；或在 `config.json` 加 `"brain_cmd": "C:/完整路徑/claude.exe"`。
+
+### 第 W2 步｜手機 App 更新
+
+照第 5 步重新按 ▶ Run（或 `gradlew :app:assembleDebug` 再 `adb install -r`）。手機 App 版本變 0.3；設定和任務都會留著。
+
+### 第 W3 步｜錶打開開發者模式、連上電腦
+
+1. 錶：**設定 → 關於手錶 → 軟體資訊** → 連點「**軟體版本**」直到出現開發人員選項。
+2. 錶：**設定 → 開發人員選項** → 打開 **ADB 偵錯**、**無線偵錯**（錶要連家裡 Wi-Fi，跟電腦同一個）。
+3. 錶：無線偵錯 → **配對新裝置**，畫面上有「IP:埠」和六位數配對碼。電腦：
+   ```text
+   adb pair 192.168.0.40:41234 123456
+   adb connect 192.168.0.40:39999
+   ```
+   （第一行用配對畫面上的；第二行用「無線偵錯」主畫面上的 IP:埠，兩個埠不一樣。）✅ `adb devices` 看得到錶。
+   ⚠ 錶的無線偵錯很容易自己斷：斷了就回錶上看新的埠，再 `adb connect` 一次。
+
+### 第 W4 步｜裝錶 App、給權限
+
+在 `app` 資料夾（`<錶>` 換成 `adb devices` 裡錶的那一行，像 `192.168.0.40:39999`）：
+
+```text
+gradlew :wear:assembleDebug
+adb -s <錶> install -r wear/build/outputs/apk/debug/wear-debug.apk
+adb -s <錶> shell pm grant com.example.chores android.permission.RECORD_AUDIO
+adb -s <錶> shell pm grant com.example.chores android.permission.POST_NOTIFICATIONS
+adb -s <錶> shell appops set com.example.chores SYSTEM_ALERT_WINDOW allow
+```
+最後一行一定要：**三星錶不准 App 從背景跳畫面**（連全螢幕通知都擋），沒有這行，卡片跳不出來、只剩震動和通知。錶重設之後要再下一次。
+
+### 第 W5 步｜側鍵按兩下＝叫阿寶
+
+錶：**設定 → 進階功能 → 自訂按鍵 → 按兩下** → 選「**阿寶**」。（One UI Watch 版本不同，名字可能是「快速啟動」「按兩下 Home 鍵」。）
+
+### 第 W6 步｜電腦上開著腦
+
+```text
+python dispatcher/watch_brain.py
+```
+這個視窗開著（跟信箱、`chores.py run` 一樣）。✅ 按兩下側鍵，講「現在幾點」→ 錶顯示「阿寶在查…」→ 震、跳卡片、唸出來。
+
+### 第 W7 步｜（選配）電腦上的 Claude Code 有事就問到錶上
+
+把這段加進 `C:\Users\你\.claude\settings.json`（已經有 `"hooks"` 就併進去；路徑換成你的、用 `/` 斜線）：
+
+```text
+{
+  "hooks": {
+    "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 130}]}],
+    "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 130}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 20}]}]
+  }
+}
+```
+- **你在電腦前就不打擾**：鍵盤滑鼠 3 分鐘內動過 → 照平常在螢幕上問你。走開 3 分鐘以上才丟到錶上。
+- 錶上 **✅ 可以**＝只放行這一次；**🙅 不行**或講「不要」＝不做，Claude 會收到你的原話。
+- **110 秒沒回**＝不行，並告訴 Claude「他沒在錶上回答，不要自己做，等他回電腦問他」。
+- Stop：你不在時 Claude 做完一段，錶上唸一句它最後說的話。不要的話刪掉 Stop 那行，或設定 `"ask_on_stop": false`。
+- 先自我測試（不用開 Claude Code）：`python dispatcher/watch_ask.py --selftest` → 錶上跳「Claude 想要執行：印一句 hi（自我測試），可以嗎？」→ 按一顆 → 電腦印出 allow／deny。
+- ⚠ 官方文件沒寫「hook 不回決定時會不會照常在螢幕上問」，作者也還沒在乾淨的電腦上驗過。裝好之後請你（或你的 AI）走開 3 分鐘、讓 Claude 要一次權限，看錶有沒有跳、按了有沒有用，記進卡住紀錄表。
+
+### 錶上阿寶的設定（都在 `dispatcher/config.json`，不寫就用預設）
+
+| 設定 | 預設 | 意思 |
+|---|---|---|
+| `brain_tools` | `"WebSearch,WebFetch,Read"` | 錶上問的時候 Claude 能用的工具。**只查不動**。要它做事自己加（例如 `"Bash(git status *)"`） |
+| `brain_model` | 空（Claude Code 預設） | 想省額度可以填 `"haiku"` |
+| `brain_daily_cap` | `50` | 一天最多幾句 |
+| `brain_timeout_s` | `150` | 一句最多想幾秒 |
+| `ask_when_idle_min` | `3` | 鍵盤滑鼠幾分鐘沒動才算「人不在」；`0`＝一律丟到錶上 |
+| `ask_wait_s` | `110` | Claude 的問題在錶上等幾秒 |
+| `ask_on_stop` | `true` | 你不在時，Claude 做完唸一句給你 |
+| `quiet` | `["00:00","09:00"]` | 這段時間錶上只震不唸（家務也照這個不叫） |
+
+### 叫出來的其他方式（還沒做）
+- **翻手腕**：要一直讀動作感測器，耗電；三星內建手勢也不能指定第三方 App。之後評估。
+- **一直聽「呼叫阿寶」**：最耗電，Wear OS 也不准背景一直收音。之後評估。
+
+---
+
 ## 卡住了
 
 | 狀況 | 多半是 | 怎麼辦 |
@@ -311,6 +424,11 @@ curl -X POST http://192.168.0.23:8080/chores/drop -H "Authorization: Bearer <投
 | 手機只進通知欄、不跳出來 | 三星「通知彈出樣式」是「簡要」（邊緣發光） | 見第 6 步第 5 點，改「詳細」；App 裡按「允許跳出大卡片」 |
 | Android Studio 編譯失敗、訊息提到路徑 | 資料夾路徑有中文或空白 | 把 `app` 資料夾搬到 `C:\chores-app\` 再開 |
 | Android Studio 同步失敗，錯誤只有一行版本號（像 `25.0.4.1`） | Gradle JDK 是 Java 25，太新 | 第 5 步第 3 點：Gradle JDK 換成 21 |
+| 錶上講完說「錶沒有網路」 | 錶的語音辨識要網路（藍牙借手機的就可以） | 手機在旁邊、手機有網路；或錶連 Wi-Fi |
+| 按兩下側鍵沒反應／開成別的 | 側鍵沒指定 | 第 W5 步 |
+| 錶上講了、一直「送給阿寶…」 | 錶找不到手機、或手機 App 是舊版 | 藍牙開著、手機 App 更新到 0.3（第 W2 步），兩支要同一台電腦編 |
+| 「阿寶在查…」之後一直沒回 | 電腦上 `watch_brain.py` 沒開、或 Claude Code 沒登入 | 第 W1、W6 步 |
+| 錶震了、有通知，但卡片沒跳出來 | 沒授「顯示在其他 App 上層」 | 第 W4 步最後一行 |
 | Android Studio 找不到手機 | USB 線只能充電，或沒按「允許 USB 偵錯」 | 換線；拔掉重插，手機上按允許 |
 
 還是卡住：把畫面截圖、把錯誤訊息整段複製，丟給你的 AI，也請記進 [`卡住紀錄表.md`](卡住紀錄表.md)。
@@ -330,17 +448,31 @@ curl -X POST http://192.168.0.23:8080/chores/drop -H "Authorization: Bearer <投
 │   ├── requirements.txt
 │   └── Procfile         ← Cloud Run 用
 ├── dispatcher/          ← 你的電腦
-│   └── chores.py        ← 只用 Python 標準函式庫；config.json 和 data/ 會產生在這裡（不進 git）
-└── app/                 ← 做事的人的手機（Android Studio 開這個資料夾）
-    └── app/src/main/java/com/example/chores/
+│   ├── chores.py        ← 只用 Python 標準函式庫；config.json 和 data/ 會產生在這裡（不進 git）
+│   ├── watch_brain.py   ← ⌚ 錶上問的話 → claude -p → 一兩句回錶
+│   └── watch_ask.py     ← ⌚ Claude Code 的 hook：Claude 要問你 → 丟到錶上
+├── test_watch.py        ← 錶上阿寶的電腦端測試（假的 Claude、真的 HTTP）
+└── app/                 ← Android Studio 開這個資料夾
+    ├── wear/src/main/java/com/example/chores/wear/   ← ⌚ 錶 App
+    │   ├── TalkActivity.kt    按兩下側鍵：聽、送、「阿寶在查…」
+    │   ├── CardActivity.kt    跳出來的卡片：震、唸、按鈕
+    │   ├── WatchListener.kt   手機叫醒錶
+    │   └── Link.kt            送手機、唸出來、震動、語音辨識
+    └── app/src/main/java/com/example/chores/        ← 📱 手機 App
         ├── MainActivity.kt    設定畫面＋還沒做完的事
         ├── MailboxService.kt  長輪詢信箱、按了馬上送回答（沒網路會排隊重送）
         ├── Notify.kt          ✅ 🙅 ⏰ 通知（錶會鏡像）、🙅 理由、已送出回條
         ├── TaskActivity.kt    跳出來的大卡片
+        ├── WearLink.kt        手機 ⇄ 錶（Wear 資料層）
         └── Store.kt           設定、任務、待送回答
 ```
 
 ## 改版紀錄
+
+**0.3（2026-12-09）⌚ 錶上阿寶**
+- 新的錶 App：按兩下側鍵講話 → 電腦上你自己的 Claude 查／想 → 錶震、跳卡片、唸出來。
+- Claude Code 的 hook（`watch_ask.py`）：你走開時，Claude 要權限／出選擇題就丟到錶上，按了回電腦。
+- 家務也改走錶上的大卡片（有錶時，手機那張不再鏡像到錶，不會震兩次）。
 
 **0.2（2026-12-09，第一位路人試裝之後）**
 - 新版 Android Studio 內建 Java 25 編不起來 → 附 `gradlew`、寫明要 JDK 21（`gradle/gradle-daemon-jvm.properties`）。
