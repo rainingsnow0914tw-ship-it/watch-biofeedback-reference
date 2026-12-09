@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.watchbridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 53
-        versionName = "0.53-voice"
+        versionCode = 63
+        versionName = "0.63-watch-call"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
@@ -44,4 +44,6 @@ dependencies {
     //   為了一個讀取器去升整個建置系統，風險遠大於收益 —— 手機這支 app 是活的資料橋。
     // Health Connect 的 API 是 suspend function，要協程才叫得動
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // 12-09 code61 錶上通話：手機用 WebSocket 把錶的聲音送去 OpenAI（經中轉站）。Android 內建沒有 WebSocket 客戶端。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

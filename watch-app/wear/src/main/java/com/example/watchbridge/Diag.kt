@@ -44,7 +44,7 @@ object Diag {
     const val TAG = "WatchDiag"
     const val REQ_PATH = "/diag"
     const val REPLY_PATH = "/diag_reply"
-    val COMMANDS = setOf("status", "log", "restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "voices", "hard_restart")
+    val COMMANDS = setOf("status", "log", "restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "voices", "hard_restart", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")
 
     fun run(ctx: Context, cmd: String): JSONObject = when (cmd) {
         "status" -> status(ctx)
@@ -71,6 +71,16 @@ object Diag {
             val r = CollectorService.live?.sendNow() ?: "collector_not_running"
             JSONObject().put("ok", r == "sent").put("result", r)
         }
+        // 12-09 code131 錶上通話：電腦可以幫忙開／掛一通（測試用；錶會亮起通話畫面並震一下，不會偷偷開麥克風）、切換「輪流講」。
+        "call_start" -> {
+            val r = runCatching { ctx.startActivity(android.content.Intent(ctx, CallActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); "started" }.getOrElse { "blocked: $it" }
+            JSONObject().put("ok", r == "started").put("result", r)
+        }
+        "call_stop" -> { CallService.stop(ctx); JSONObject().put("ok", true).put("state", CallService.state) }
+        "call_half" -> { CallPrefs.setHalf(ctx, true); JSONObject().put("ok", true).put("half", true) }
+        "call_route_alarm" -> { CallPrefs.setAlarm(ctx, true); JSONObject().put("ok", true).put("alarm", true) }
+        "call_route_comm" -> { CallPrefs.setAlarm(ctx, false); JSONObject().put("ok", true).put("alarm", false) }
+        "call_full" -> { CallPrefs.setHalf(ctx, false); JSONObject().put("ok", true).put("half", false) }
         "adb_keep_off" -> { AdbKeeper.setWanted(ctx, false); JSONObject().put("ok", true).put("adb_keep", false) }
         // 12-02 silent-3（b）：等於「強制停止再打開」（見 CollectorService.hardRestart）。回覆先送出，3 秒後才結束行程。
         "hard_restart" -> {
@@ -101,6 +111,7 @@ object Diag {
             .put("update_last", Update.last(ctx))   // Bluetooth self-update: last step reached
             // 12-02：uptime_min 是整支錶開機多久；hard_restart 之後要看的是「這個 App 的行程」有沒有重來
             .put("process_uptime_s", (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()) / 1000)
+            .put("call_last", CallPrefs.last(ctx)).put("call_state", CallService.state).put("call_half", CallPrefs.half(ctx))   // watch call: last step, state, half-duplex
         // Wi-Fi 與 adb：這兩個決定電腦能不能直接 adb 連進來。
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         var wifiIp: String? = null
@@ -179,5 +190,5 @@ object Diag {
         return arr
     }
 
-    private val TAGS = listOf("WatchBridge", "WifiKeeper", "WatchDiag", "SamsungSensors", "FallWatcher")
+    private val TAGS = listOf("WatchBridge", "WifiKeeper", "WatchDiag", "SamsungSensors", "FallWatcher", "AbaoCall")
 }

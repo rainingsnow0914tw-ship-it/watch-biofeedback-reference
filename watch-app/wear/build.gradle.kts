@@ -12,8 +12,8 @@ android {
         // Wear OS 3 起才有 Health Services，Watch5 Pro 是 Wear OS 4/5
         minSdk = 30
         targetSdk = 35
-        versionCode = 130
-        versionName = "1.30-118-timer"
+        versionCode = 136
+        versionName = "1.36-118-face-update"
     }
 
     buildTypes {

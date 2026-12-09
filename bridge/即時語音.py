@@ -70,6 +70,24 @@ def mint(instr: str) -> dict:
     return {"value": r["value"], "expires_at": int(r.get("expires_at") or time.time() + TTL), "model": MODEL, "max_min": MAX_MIN}
 
 
+def mint_batch(instr: str, spares: int = 4) -> dict:
+    """One pass plus a few spares, for calls placed from the watch.
+
+    Found 2026-12-09: an ephemeral secret is single-use over WebSocket — the second session opened with the same
+    secret is refused ("Ephemeral token already used"). The watch call (phone: WatchCall.kt) takes one unused secret
+    per call from pass["spares"] (then pass["value"]) and reports how many are left as `rt_left` in its /home sync
+    reply. Mint a fresh batch when that drops to 1 or less. Minting is free; only voice sessions are billed.
+    """
+    p = mint(instr)
+    p["spares"] = []
+    for _ in range(max(0, spares)):
+        try:
+            p["spares"].append(mint(instr)["value"])
+        except Exception:
+            break
+    return p
+
+
 def save_turns(rows, log_event) -> int:
     """Phone transcripts → your event log as ordinary dialogue ('回話', via=即時語音)."""
     n = 0

@@ -356,7 +356,7 @@ class BridgeServer : Service() {
                     error("400 Bad Request", "invalid_json", "home 內容必須是 JSON")
                     return
                 }
-                json("200 OK", JSONObject().put("ok", true).put("action", "home").put("answers", HomeData.sync(applicationContext, payload)).put("rt_log", Voice.drain(applicationContext)))   // 12-06 即時語音逐字稿搭這班車回電腦
+                json("200 OK", JSONObject().put("ok", true).put("action", "home").put("answers", HomeData.sync(applicationContext, payload)).put("rt_log", Voice.drain(applicationContext)).put("rt_left", WatchCall.left(applicationContext)))   // 12-06 即時語音逐字稿搭這班車回電腦
             }
             remoteRoute == RemoteCommandPolicy.Route.RELAY_CONFIG -> {
                 // 2026-10-19 出門版：電腦在家時把中轉站的網址與鑰匙寫進來；之後 Relay 自己去拿阿寶的話。

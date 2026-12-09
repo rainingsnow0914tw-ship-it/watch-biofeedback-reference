@@ -113,7 +113,24 @@ class TalkActivity : Activity() {
                 clipChildren = false
                 addView(halo, android.widget.FrameLayout.LayoutParams(d, d, Gravity.CENTER))
                 addView(face, android.widget.FrameLayout.LayoutParams(f, f, Gravity.CENTER))
-            }, android.widget.LinearLayout.LayoutParams(d, d).apply { gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 18, 0, 6) })
+                
+                //   放頭像右邊＝圓形錶面最寬的地方（放底下會被圓邊切到）。先把辨識器整個放掉（它佔著麥克風），再開通話畫面。
+                val cs = (den * 40).toInt()
+                addView(TextView(this@TalkActivity).apply {
+                    text = "📞"; textSize = 17f; gravity = Gravity.CENTER
+                    background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(Color.parseColor("#2ECC71")) }
+                    isClickable = true
+                    setOnClickListener {
+                        done = true
+                        runCatching { recognizer?.cancel() }
+                        Ears.drop()
+                        Speaker.stop()
+                        TalkLog.record(applicationContext, "改講電話", JSONObject())
+                        startActivity(Intent(this@TalkActivity, CallActivity::class.java))
+                        finishAndRemoveTask()
+                    }
+                }, android.widget.FrameLayout.LayoutParams(cs, cs, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = (den * 5).toInt() })
+            }, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, d).apply { setMargins(0, 18, 0, 6) })
             addView(bubble)
             addView(status)
             addView(volumeBtn, android.widget.LinearLayout.LayoutParams(

@@ -230,7 +230,7 @@ def said_since(since_ms: int) -> dict[str, object]:
 
 
 DIAG_READ = ("status", "log")
-DIAG_ACTION = ("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now")
+DIAG_ACTION = ("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   # call_*: watch call (start/stop from the PC for testing, half-duplex toggle, audio route)
 
 
 def watch_diag(cmd: str) -> dict[str, object]:

@@ -36,7 +36,7 @@ object RemoteCommandPolicy {
 
     /** 錶診斷白名單：唯讀的 GET/POST 都行；會改東西的只收 POST。不在名單裡＝null（拒絕）。 */
     val DIAG_READ = setOf("status", "log")
-    val DIAG_ACTION = setOf("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now")   // 11-07 send_now：錶立刻送一輪
+    val DIAG_ACTION = setOf("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   // 11-07 send_now：錶立刻送一輪
 
     fun diagCommand(method: String, target: String): String? {
         val query = target.substringAfter('?', "")

@@ -33,6 +33,9 @@
          「戴著就會收」這件事會變成假的（2026-08-13 實測過）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <!-- 12-09 code131 📞 錶上通話：螢幕暗掉還要繼續錄音／播放 → microphone 型前景服務；走「通話」音訊路要能改音訊模式。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 常駐通知是系統判斷「這 app 在做正事」的依據，不是裝飾 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -184,6 +187,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 12-09 code131 📞 阿寶電話：對著錶講、錶上聽阿寶回（Call.kt）。app 清單有自己的入口，側鍵按兩下可以指到這裡。 -->
+        <activity
+            android:name=".CallActivity"
+            android:exported="true"
+            android:icon="@drawable/ico_call"
+            android:label="阿寶電話"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- 阿寶音量（跟阿寶說裡那顆 🔊）。只有自己叫得到。 -->
         <activity
             android:name=".VoiceVolumeActivity"
