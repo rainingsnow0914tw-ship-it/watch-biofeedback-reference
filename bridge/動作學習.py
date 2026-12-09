@@ -37,7 +37,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DATA = ROOT / "生理資料" / "動作錄音"
-KT_OUT = ROOT / "手錶app" / "wear" / "src" / "main" / "java" / "com" / "example" / "watchbridge" / "MotionModel.kt"
+KT_OUT = ROOT / "watch-app" / "wear" / "src" / "main" / "java" / "com" / "example" / "watchbridge" / "MotionModel.kt"
 REPORT = ROOT / "outputs" / "動作學習報告.md"
 ADB = Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe"
 PKG = "com.example.watchbridge"
@@ -490,7 +490,7 @@ def write_kotlin(tree, acc: float):
 
     kt = f'''package com.example.watchbridge
 
-// ⚠ 自動產生，不要手改 —— 由 穿戴橋接/動作學習.py train 產生（測試準確率 {acc:.1%}）。
+// ⚠ 自動產生，不要手改 —— 由 bridge/動作學習.py train 產生（測試準確率 {acc:.1%}）。
 // 特徵算法跟 動作學習.py 的 features() 一一對應，改一邊要改另一邊。
 object MotionModel {{
     val LABELS = listOf({", ".join(f'"{c}"' for c in classes)})

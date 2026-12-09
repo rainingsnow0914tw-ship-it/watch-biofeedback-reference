@@ -7,7 +7,7 @@
 # 用法：  sh 等手錶上線就裝新版.sh [等幾分鐘，預設 90]
 
 ADB="${ADB:-/c/Users/<you>/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
-APK="$(cd "$(dirname "$0")/../手錶app/wear/build/outputs/apk/debug" && pwd)/wear-debug.apk"
+APK="$(cd "$(dirname "$0")/../watch-app/wear/build/outputs/apk/debug" && pwd)/wear-debug.apk"
 WAIT_MIN="${1:-90}"
 PKG=com.example.watchbridge
 

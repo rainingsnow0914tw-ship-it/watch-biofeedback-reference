@@ -32,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ADB = "C:/Users/<you>/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 BASE = HERE.parent / "生理資料" / "更新前存證"
-APK = HERE.parent / "手錶app" / "wear" / "build" / "outputs" / "apk" / "debug" / "wear-debug.apk"
+APK = HERE.parent / "watch-app" / "wear" / "build" / "outputs" / "apk" / "debug" / "wear-debug.apk"
 PKG = "com.example.watchbridge"
 
 # 更新之後最可能掉、而且掉了看不出來的東西

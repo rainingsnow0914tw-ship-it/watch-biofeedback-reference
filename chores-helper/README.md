@@ -1,6 +1,6 @@
-# 🚗 司機先生專用：🧺 家務派工 ／ Chores: a household memory that nags so people don't have to
+# 🚗 chores-helper：🧺 家務派工 ／ Chores: a household memory that nags so people don't have to
 
-> **為什麼叫「司機先生專用」**：作者家裡「司機先生」是負責跑腿、做家務的那一位，這是為他寫的。現在放上來請他**當一個路過的遊客**，自己帶著他的 AI 從零裝起來，看看這份說明別人照著做能不能成功。你不是司機先生也能用，把「他」換成你家做事的人就好。
+> **為什麼叫「chores-helper」**：作者家裡「司機先生」是負責跑腿、做家務的那一位，這是為他寫的。現在放上來請他**當一個路過的遊客**，自己帶著他的 AI 從零裝起來，看看這份說明別人照著做能不能成功。你不是司機先生也能用，把「他」換成你家做事的人就好。
 
 > **生活小事一直「要記得」是心智負擔。** 誰忘了、誰催了，兩個人都不舒服。
 > 這個小工具讓電腦記、電腦叫、電腦把回答原話轉告；做事的人只要在手機或手錶上按 **✅ 好了／🙅 做不到（講理由）／⏰ 晚點**。
@@ -32,7 +32,7 @@
 - **這不是上架的 App，是原始碼。** 要自己編譯、自己裝到手機。下面有一步一步的步驟。
 - **驗過的**：2026-12-09 第一位路人（三星手機＋Galaxy Watch、Windows 桌機、他自己的 AI）照路線 A 從零裝到收到「喝水」，花了 30 分鐘。他卡住的地方都改進這一版了（見最下面「改版紀錄」）。另外有自動測試 `test_chores.py`（真的起信箱、真的走 HTTP）。
 - **還沒驗過的**：這一版（0.2）的改動——跳出大卡片、🙅 先選理由、「已送出」回條、長輪詢——編譯過、測試過，**還沒在真的手機和錶上重試**。只在三星上試過，別的 Android 手機沒試。
-- **「從零照著這份裝」這條路，還沒有路人走完過。** 你可能就是第一個。卡住的地方請填 [`卡住紀錄表.md`](卡住紀錄表.md)，那正是我們想知道的。
+- **「從零照著這份裝」這條路，還沒有路人走完過。** 你可能就是第一個。卡住的地方請填 [`stuck-log.md`](stuck-log.md)，那正是我們想知道的。
 - **手機睡著時，檢查信箱可能被系統延後**（Android 的省電）。第 6 步會叫你把電池設成「不受限制」。
 - **錶上**：手機通知的按鈕會鏡像到 Galaxy Watch，第一位路人在錶上按過 ✅ 🙅。**錶沒戴在手上不會震**（三星的手腕偵測）。
 
@@ -68,16 +68,16 @@
 ### 第 1 步｜把這個倉庫抓到電腦
 
 GitHub 頁面右上角綠色 **Code** → **Download ZIP** → 解壓縮。（會用 git 的話 `git clone` 也行。）
-下面說的 `司機先生專用/` 就是解壓縮後裡面的 `司機先生專用` 資料夾。
+下面說的 `chores-helper/` 就是解壓縮後裡面的 `chores-helper` 資料夾。
 
-**⚠ 放的位置最好全英文**（例如 `C:\chores-test\`）。這個資料夾本身叫「司機先生專用」是中文，作者的電腦上照樣編得過；你那邊 Android Studio 如果因為路徑編譯失敗，就把 `app` 資料夾搬到 `C:\chores-app\` 再開（見「卡住了」）。
+**⚠ 放的位置最好全英文**（例如 `C:\chores-test\`）。這個資料夾本身叫「chores-helper」是中文，作者的電腦上照樣編得過；你那邊 Android Studio 如果因為路徑編譯失敗，就把 `app` 資料夾搬到 `C:\chores-app\` 再開（見「卡住了」）。
 
 ### 第 2 步｜裝 Python 套件
 
-打開終端機（Windows：開始選單搜尋 **PowerShell**），進到 `司機先生專用` 資料夾：
+打開終端機（Windows：開始選單搜尋 **PowerShell**），進到 `chores-helper` 資料夾：
 
 ```text
-cd C:\chores-test\watch-biofeedback-reference-main\司機先生專用
+cd C:\chores-test\watch-biofeedback-reference-main\chores-helper
 pip install -r server/requirements.txt
 ```
 
@@ -105,7 +105,7 @@ python dispatcher/chores.py init --url http://192.168.0.23:8080
 
 ### 第 4 步｜開信箱
 
-**另開一個**終端機視窗，一樣進到 `司機先生專用` 資料夾：
+**另開一個**終端機視窗，一樣進到 `chores-helper` 資料夾：
 
 ```text
 python server/main.py --config dispatcher/config.json
@@ -120,7 +120,7 @@ python server/main.py --config dispatcher/config.json
 ### 第 5 步｜編譯 App、裝到手機
 
 1. 安裝並打開 **Android Studio**。第一次打開會下載 Android SDK，照預設一路「Next」。
-2. **File → Open** → 選 `司機先生專用/app` 這個資料夾（是 `app`，不是 `司機先生專用`）→ **Trust Project**。
+2. **File → Open** → 選 `chores-helper/app` 這個資料夾（是 `app`，不是 `chores-helper`）→ **Trust Project**。
 3. **⚠ JDK 要 21**：這個專案（Gradle 8.14.3）在 **Java 25 上跑不起來**，而新版 Android Studio 內建的就是 Java 25（第一位路人卡最久的地方：錯誤訊息只印一行 `25.0.4.1`，看不出是什麼）。
    - Android Studio：**Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK** → 選 21；沒有就按 **Download JDK…** 下載版本 21。
    - 專案裡的 `gradle/gradle-daemon-jvm.properties` 也寫了要 21，Gradle 會自己去找；找不到會說「要 Java 21」。
@@ -312,7 +312,7 @@ curl -X POST http://192.168.0.23:8080/chores/drop -H "Authorization: Bearer <投
 - 用的是**你自己的 Claude Code 登入**（`claude -p`），不另外要 API 金鑰。一天最多 50 句（可以改）。
 - **預設只查不動**：電腦上的 Claude 只開「搜尋網路、讀網頁、讀檔案」。要讓它從錶上動你的電腦，自己改 `brain_tools`（見下面設定），後果自己負責。
 
-**實話**：電腦這一端有自動測試（`test_watch.py`），作者也用真的 Claude 試過「現在幾點」「台北明天天氣」（14～30 秒回來）。**錶 App 編譯過、還沒在真的錶上跑過**——你可能是第一個，卡住請記進 [`卡住紀錄表.md`](卡住紀錄表.md)。
+**實話**：電腦這一端有自動測試（`test_watch.py`），作者也用真的 Claude 試過「現在幾點」「台北明天天氣」（14～30 秒回來）。**錶 App 編譯過、還沒在真的錶上跑過**——你可能是第一個，卡住請記進 [`stuck-log.md`](stuck-log.md)。
 
 ### 你需要（在家務那套已經能用的前提下）
 | 東西 | 為什麼 |
@@ -375,9 +375,9 @@ python dispatcher/watch_brain.py
 ```text
 {
   "hooks": {
-    "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 130}]}],
-    "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 130}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "python C:/chores-test/司機先生專用/dispatcher/watch_ask.py", "timeout": 20}]}]
+    "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "python C:/chores-test/chores-helper/dispatcher/watch_ask.py", "timeout": 130}]}],
+    "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python C:/chores-test/chores-helper/dispatcher/watch_ask.py", "timeout": 130}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python C:/chores-test/chores-helper/dispatcher/watch_ask.py", "timeout": 20}]}]
   }
 }
 ```
@@ -431,17 +431,17 @@ python dispatcher/watch_brain.py
 | 錶震了、有通知，但卡片沒跳出來 | 沒授「顯示在其他 App 上層」 | 第 W4 步最後一行 |
 | Android Studio 找不到手機 | USB 線只能充電，或沒按「允許 USB 偵錯」 | 換線；拔掉重插，手機上按允許 |
 
-還是卡住：把畫面截圖、把錯誤訊息整段複製，丟給你的 AI，也請記進 [`卡住紀錄表.md`](卡住紀錄表.md)。
+還是卡住：把畫面截圖、把錯誤訊息整段複製，丟給你的 AI，也請記進 [`stuck-log.md`](stuck-log.md)。
 
 ---
 
 ## 檔案
 
 ```
-司機先生專用/
+chores-helper/
 ├── README.md            ← 這份（給人）
 ├── FOR-AI.md            ← 給幫你裝的 AI 看
-├── 卡住紀錄表.md         ← 試裝的人填
+├── stuck-log.md         ← 試裝的人填
 ├── test_chores.py       ← 端到端測試：真的起一個信箱、真的走 HTTP、三把鑰匙互打不開（要 flask）
 ├── server/              ← 信箱
 │   ├── main.py

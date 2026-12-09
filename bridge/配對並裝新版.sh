@@ -17,7 +17,7 @@
 
 ADB="${ADB:-/c/Users/<you>/AppData/Local/Android/Sdk/platform-tools/adb.exe}"
 HERE="$(dirname "$0")"
-APK="$(cd "$HERE/../手錶app/wear/build/outputs/apk/debug" && pwd)/wear-debug.apk"
+APK="$(cd "$HERE/../watch-app/wear/build/outputs/apk/debug" && pwd)/wear-debug.apk"
 PKG=com.example.watchbridge
 CODE="$1"
 

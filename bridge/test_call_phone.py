@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location("call_phone", pathlib.Path(__file__).with_name("叫手機.py"))
+SPEC = importlib.util.spec_from_file_location("call_phone", pathlib.Path(__file__).with_name("call_phone.py"))
 client = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(client)
 

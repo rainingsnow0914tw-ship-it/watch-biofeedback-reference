@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BRIDGE = ROOT / "穿戴橋接"
+BRIDGE = ROOT / "bridge"
 MODULES = [
     "test_daily_reconcile_quality", "test_hc_puller_guard", "test_hc_quality",
     "test_metric_quality", "test_sleep_calibration", "test_story_quality",

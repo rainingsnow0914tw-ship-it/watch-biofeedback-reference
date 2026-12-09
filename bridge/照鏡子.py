@@ -8,7 +8,7 @@
 #
 # 用法（放在長跑迴圈開始之前；一次性的 --once 模式不要鎖）：
 #     import 照鏡子; 照鏡子.獨占("hc_puller")
-# 正本在 家族看門狗/，穿戴橋接/ 與 aibao-wake/ 各放一份同內容副本（搬資料夾時三份一起改）。
+# 正本在 家族看門狗/，bridge/ 與 aibao-wake/ 各放一份同內容副本（搬資料夾時三份一起改）。
 import ctypes, sys, time
 from pathlib import Path
 

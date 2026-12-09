@@ -1,6 +1,6 @@
-# 給 AI 看的：幫你的主人裝「司機先生專用：家務派工」 ／ For the AI helping someone install this
+# 給 AI 看的：幫你的主人裝「chores-helper：家務派工」 ／ For the AI helping someone install this
 
-> 資料夾名稱是中文「司機先生專用」。在終端機裡 `cd` 進去時記得加引號；Android Studio 若因中文路徑失敗，把 `app` 搬到全英文路徑再開。
+> 資料夾名稱是英文 `chores-helper`（2026-12-09 起；以前叫「司機先生專用」）。如果你放它的上層資料夾有中文或空白，Android Studio 失敗時把 `app` 搬到全英文路徑再開。
 
 > 你是某個人的 AI 助手，他說「幫我裝這個」。這份是寫給**你**的。先讀完，再讀 [`README.md`](README.md)，再開口。
 > You are someone's AI assistant. Read this, then README.md, then talk to them.
@@ -45,7 +45,7 @@
 ## 5. 他卡住的時候
 
 1. 先對照 README 的「卡住了」表。
-2. 請他（或你自己）把卡住的地方記進 [`卡住紀錄表.md`](卡住紀錄表.md)：第幾步、畫面上寫什麼、你試了什麼、花了多久、最後怎麼過的。**作者最想知道的就是這張表。**
+2. 請他（或你自己）把卡住的地方記進 [`stuck-log.md`](stuck-log.md)：第幾步、畫面上寫什麼、你試了什麼、花了多久、最後怎麼過的。**作者最想知道的就是這張表。**
 3. 不要為了過關改掉 `server/main.py` 的鑰匙檢查。
 
 ## 6. 驗收

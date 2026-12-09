@@ -4,7 +4,7 @@
 Realtime voice (companion chat) — the home-computer half. Reference version.
 即時語音（陪伴聊天）的家裡這一半：做「臨時通行證」、收逐字稿。
 
-Rules this follows (see docs/即時語音.md):
+Rules this follows (see docs/realtime-voice.md):
   1. One brain, one memory: the realtime model only gets a read-only copy of the SAME memory pack your
      watch companion uses (pass it in as `memory_text`). It never writes memory.
   2. Transcripts come back and are logged as ordinary dialogue events, so the watch companion and the

@@ -2,7 +2,7 @@
 # Update the watch app over Bluetooth (no Wi-Fi debugging, no pairing code). Reference version.
 # 用藍牙更新錶 App：電腦 --USB--> 手機 App --藍牙(ChannelClient /apk)--> 錶 UpdateService --> 錶上跳「安裝」，按一下。
 # Needs: phone app with WatchUpdate.kt, watch app with UpdateService.kt (the FIRST install of that watch build still needs adb once).
-# Usage:  PHONE_SERIAL=<adb serial of your phone> bash 裝錶.sh <watch.apk>
+# Usage:  PHONE_SERIAL=<adb serial of your phone> bash install_watch.sh <watch.apk>
 set -e
 APK="$1"; [ -f "$APK" ] || { echo "APK not found: $APK"; exit 1; }
 ADB="${ADB:-adb}"; PHONE="${PHONE_SERIAL:?set PHONE_SERIAL to your phone's adb serial}"

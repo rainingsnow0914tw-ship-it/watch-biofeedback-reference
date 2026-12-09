@@ -225,12 +225,12 @@ _told_off = {"v": False}
 
 
 def phone():
-    """叫手機.py（藍牙遙控那條）。載不到就當沒有。"""
+    """call_phone.py（藍牙遙控那條）。載不到就當沒有。"""
     global _phone
     if _phone is None:
         try:
             sys.path.insert(0, str(HERE))
-            _phone = importlib.import_module("叫手機")
+            _phone = importlib.import_module("call_phone")
         except Exception as e:
             say(f"（藍牙遙控載入失敗：{e}）")
             _phone = False

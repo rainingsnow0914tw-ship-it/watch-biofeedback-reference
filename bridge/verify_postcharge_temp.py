@@ -10,7 +10,7 @@ import pathlib
 import sys
 
 BASE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE / "穿戴橋接"))
+sys.path.insert(0, str(BASE / "bridge"))
 from 摘要層 import temp_opinion
 
 ON = {"on", "inferred_on"}

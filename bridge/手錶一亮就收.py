@@ -37,8 +37,8 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDO
 
 HERE = pathlib.Path(__file__).resolve().parent
 LOG = HERE.parent / "生理資料" / "手錶一亮就收.log"
-APK = HERE.parent / "手錶app" / "wear" / "build" / "outputs" / "apk" / "debug" / "wear-debug.apk"
-GRADLE = HERE.parent / "手錶app" / "wear" / "build.gradle.kts"
+APK = HERE.parent / "watch-app" / "wear" / "build" / "outputs" / "apk" / "debug" / "wear-debug.apk"
+GRADLE = HERE.parent / "watch-app" / "wear" / "build.gradle.kts"
 PKG = "com.example.watchbridge"
 
 sys.path.insert(0, str(HERE))

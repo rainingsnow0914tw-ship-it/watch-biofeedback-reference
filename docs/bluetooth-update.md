@@ -11,9 +11,9 @@ Wireless debugging depends on the watch's Wi-Fi, which naps aggressively. The Bl
 PC --USB(adb push)--> phone app (WatchUpdate.kt) --ChannelClient "/apk"--> watch (UpdateService.kt)
    --> PackageInstaller session --> system "Install?" prompt on the watch --> the user taps Install
 ```
-- `手錶app/mobile/.../phone/WatchUpdate.kt`：讀 `files/watch-update.apk`，對每個連著的錶開 `/apk` 通道送檔。由 `MainActivity --es push_watch_apk 1` 觸發。
-- `手錶app/wear/.../UpdateService.kt`：收檔 → 檢查套件名是自己 → 建 PackageInstaller session → 系統跳確認 → `UpdateResult` 記結果；Diag status 的 `update_last` 看得到走到哪。
-- `穿戴橋接/裝錶.sh`：電腦端一鍵。
+- `watch-app/mobile/.../phone/WatchUpdate.kt`：讀 `files/watch-update.apk`，對每個連著的錶開 `/apk` 通道送檔。由 `MainActivity --es push_watch_apk 1` 觸發。
+- `watch-app/wear/.../UpdateService.kt`：收檔 → 檢查套件名是自己 → 建 PackageInstaller session → 系統跳確認 → `UpdateResult` 記結果；Diag status 的 `update_last` 看得到走到哪。
+- `bridge/install_watch.sh`：電腦端一鍵。
 
 ## 安全 Safety
 - 只收**自己套件名**的 APK，別的丟掉；Android 本身只允許**同一把簽章**覆蓋更新。

@@ -30,7 +30,7 @@ ADB = Path(os.environ.get("LOCALAPPDATA", "")) / \
     "Android" / "Sdk" / "platform-tools" / "adb.exe"
 PKG = "com.example.watchbridge"
 DEFAULT_APK = (Path(__file__).resolve().parent.parent /
-               "手錶app" / "wear" / "build" / "outputs" / "apk" / "debug" /
+               "watch-app" / "wear" / "build" / "outputs" / "apk" / "debug" /
                "wear-debug.apk")
 PERMS = ["android.permission.BODY_SENSORS",
          "android.permission.BODY_SENSORS_BACKGROUND"]

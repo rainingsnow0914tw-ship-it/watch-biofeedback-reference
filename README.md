@@ -8,7 +8,7 @@
 
 > **想一分鐘就試到？** 「腦」那一層已經抽成獨立的 B 版，不用手錶、不用金鑰就能玩：[watch-companion-brain](https://github.com/rainingsnow0914tw-ship-it/watch-companion-brain)。這個倉庫（A 版）是三星手錶整套的參考實作。
 
-> **🧺 司機先生專用：家務派工（[`司機先生專用/`](司機先生專用/)）**：獨立的小工具，不用三星 SDK、不收身體資料。電腦記住家務、推到做事的人手機和三星錶上，按 ✅／🙅＋理由／⏰，回答原話轉告。一步一步的安裝說明在 [`司機先生專用/README.md`](司機先生專用/README.md)。
+> **🧺 chores-helper：家務派工（[`chores-helper/`](chores-helper/)）**：獨立的小工具，不用三星 SDK、不收身體資料。電腦記住家務、推到做事的人手機和三星錶上，按 ✅／🙅＋理由／⏰，回答原話轉告。一步一步的安裝說明在 [`chores-helper/README.md`](chores-helper/README.md)。
 
 ## ⚠ 想裝之前先看：第一位路人試裝卡住的地方（2026-12-09）
 
@@ -16,14 +16,14 @@
 
 1. **即時語音在某些地區不能用。** OpenAI Realtime 會回 `403 unsupported_country`（他在澳門遇到）。兩條路：從 OpenAI 支援的地區連線；或改走 **Google Vertex AI 的 Gemini Live**（例如 `gemini-live-2.5-flash-native-audio`），自己架一個小中轉站（他用 Cloud Run）讓手機連過去。他走第二條，已經能通；**那段程式不在這個倉庫**。
    - 他另外遇到兩個坑：中文逐字稿字跟字之間有空格，偶爾被誤判成別的語言（空格去掉就好多了）；記憶包裡寫死的「現在幾點」會過期，要在**每通電話開始時**填當下時間，或叫模型自己去查時間。
-2. **沒有三星的感測器套件，手錶 App 編不過。** 套件（`.aar`）依授權不能放進這個倉庫，要自己用三星帳號到 [三星開發者網站（Samsung Health Sensor SDK）](https://developer.samsung.com/health/sensor) 下載，放進 `手錶app/wear/libs/`；錶上要開 Health Sensor 開發者模式（見下面「為什麼沒有一鍵安裝」的官方連結）。只想先試「對錶講話」、不讀身體數據的話，可以把 `SamsungSensors.kt` 換成什麼都不做的空殼（他就是這樣先跑起來的）。
-3. **倉庫沒附「一直聽、一直回」的常駐程式。** 收送管線和回話的腦都在，但「讀手機 `/said` → 交給 `手錶腦.py` → `POST /say` 回錶上」這個迴圈要自己寫（見「腦：放了一部分」）。他請 AI 寫了一支每 2 秒問一次的小程式就跑起來了。
+2. **沒有三星的感測器套件，手錶 App 編不過。** 套件（`.aar`）依授權不能放進這個倉庫，要自己用三星帳號到 [三星開發者網站（Samsung Health Sensor SDK）](https://developer.samsung.com/health/sensor) 下載，放進 `watch-app/wear/libs/`；錶上要開 Health Sensor 開發者模式（見下面「為什麼沒有一鍵安裝」的官方連結）。只想先試「對錶講話」、不讀身體數據的話，可以把 `SamsungSensors.kt` 換成什麼都不做的空殼（他就是這樣先跑起來的）。
+3. **倉庫沒附「一直聽、一直回」的常駐程式。** 收送管線和回話的腦都在，但「讀手機 `/said` → 交給 `watch_brain.py` → `POST /say` 回錶上」這個迴圈要自己寫（見「腦：放了一部分」）。他請 AI 寫了一支每 2 秒問一次的小程式就跑起來了。
 4. **編譯要 JDK 21。** 新版 Android Studio 內建的 Java 25 跑不動這裡的 Gradle（8.14.3）。換 JDK 21 就過。
-5. **錶回「沒接好、請重講」：** `手錶腦.py` 的規則要求「交代要做的事」時回話要附一個動作區塊，沒附就退回這句。如果你的電腦端不做那些動作，把這條規則改寬，或讓「交代電腦的事」一律回「收到」。
+5. **錶回「沒接好、請重講」：** `watch_brain.py` 的規則要求「交代要做的事」時回話要附一個動作區塊，沒附就退回這句。如果你的電腦端不做那些動作，把這條規則改寬，或讓「交代電腦的事」一律回「收到」。
 6. **即時語音問你自己的專案，它可能跑去上網搜**（他問自己的計畫，被答成一部電視劇）。在提示詞寫清楚：自己的事只照記憶回答，不知道就說不知道；外面的事才上網。
-7. 其他小坑：中文資料夾名（`手錶app`、`穿戴橋接`）他預防性改成英文才建，沒驗證不改會不會壞；錶的 adb 要走無線偵錯，錶要連 Wi-Fi、配對碼要看錶唸，錶的 IP 之後會變；`claude -p` 出現 `OAuth session expired` 時 AI 自己登不了，要本人在終端機跑 `claude` 再 `/login`。
+7. 其他小坑：當時資料夾還是中文名（手錶app、穿戴橋接），他預防性改成英文才建，沒驗證不改會不會壞（2026-12-09 起倉庫已經改成英文路徑 `watch-app/`、`bridge/`、`chores-helper/`）；錶的 adb 要走無線偵錯，錶要連 Wi-Fi、配對碼要看錶唸，錶的 IP 之後會變；`claude -p` 出現 `OAuth session expired` 時 AI 自己登不了，要本人在終端機跑 `claude` 再 `/login`。
 
-他最想改的一句話已經放在第 1 條。還有卡住的地方，歡迎照 [`司機先生專用/卡住紀錄表.md`](司機先生專用/卡住紀錄表.md) 的格式記下來。
+他最想改的一句話已經放在第 1 條。還有卡住的地方，歡迎照 [`chores-helper/stuck-log.md`](chores-helper/stuck-log.md) 的格式記下來。
 
 ## 先看 85 秒
 
@@ -81,7 +81,7 @@
 
 作者電腦上的「腦」有兩塊：
 
-- **回話的那顆**：已經放進來了，在 `穿戴橋接/手錶腦.py`。它負責把你說的話、當下的身體線索、今天的事實組成提示詞，呼叫 LLM，再把回話整理乾淨。規矩（講證據、做了才能說做了、能做的承認不能做的說不能）都在裡面。設定範例在 `config/brain.example.json`，示範對話在 `docs/示範對話.md`（人物是虛構的）。
+- **回話的那顆**：已經放進來了，在 `bridge/watch_brain.py`。它負責把你說的話、當下的身體線索、今天的事實組成提示詞，呼叫 LLM，再把回話整理乾淨。規矩（講證據、做了才能說做了、能做的承認不能做的說不能）都在裡面。設定範例在 `config/brain.example.json`，示範對話在 `docs/demo-conversation.md`（人物是虛構的）。
 - **常駐的事件哨兵**（決定什麼時候主動開口、催睡、叫起床、查證）：**這一版還沒放**。它和作者的作息、私人設定綁得很緊，正在一段一段改寫成不帶個人細節的版本，改好會補上。
 
 所以現在的狀態是：錶 ↔ 手機 ↔ 電腦的收送管線完整，回話的腦可以接上去用；「什麼時候主動開口」那一層要先自己寫，或等後續更新。
@@ -90,9 +90,9 @@
 
 | 需要 | 說明 |
 |---|---|
-| 三星 Galaxy Watch（Wear OS）＋**三星 Health Sensor SDK** | SDK 授權禁止再散布，要自己向三星申請，放到 `手錶app/wear/libs/`；錶要開 Health Sensor 開發者模式 |
-| Android 手機 | 裝 `手錶app/mobile`，另需第三方 Health Connect 橋接（或自己接 Health Connect）；健康權限要逐項授 |
-| 一台常開的 Windows 電腦、跟手機同一個 Wi-Fi | `穿戴橋接/` 的收集器掛在啟動資料夾 |
+| 三星 Galaxy Watch（Wear OS）＋**三星 Health Sensor SDK** | SDK 授權禁止再散布，要自己向三星申請，放到 `watch-app/wear/libs/`；錶要開 Health Sensor 開發者模式 |
+| Android 手機 | 裝 `watch-app/mobile`，另需第三方 Health Connect 橋接（或自己接 Health Connect）；健康權限要逐項授 |
+| 一台常開的 Windows 電腦、跟手機同一個 Wi-Fi | `bridge/` 的收集器掛在啟動資料夾 |
 | 你自己的回話程式（選配） | 見上一節 |
 
 沒有上述任何一項，對應的那段就不會動。這不是「下載就能跑」的東西，是**可以讀、可以抄、可以改成你自己的**東西。
@@ -148,8 +148,8 @@
 ## 目錄
 
 ```
-手錶app/        Wear OS（wear/）與手機（mobile/）原始碼，package 為 com.example.watchbridge
-穿戴橋接/        電腦端 Python：收集、摘要、判讀、對講機管線、診斷工具、回歸測試
+watch-app/        Wear OS（wear/）與手機（mobile/）原始碼，package 為 com.example.watchbridge
+bridge/        電腦端 Python：收集、摘要、判讀、對講機管線、診斷工具、回歸測試
 docs/           架構、建置、資料品質、安全界線、發布
 config/         設定檔範本（真正的設定不進版控）
 tools/          離線驗證與隱私檢查
