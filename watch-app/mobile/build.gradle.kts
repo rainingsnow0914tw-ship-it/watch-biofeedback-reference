@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.watchbridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 63
-        versionName = "0.63-watch-call"
+        versionCode = 64
+        versionName = "0.64-main-watch"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {

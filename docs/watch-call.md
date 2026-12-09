@@ -96,7 +96,8 @@ On Cloud Run, raise the request timeout (the default cuts the call off) and run 
 ## Put your own pet on the call screen 🐾
 
 The pet is data, not code. One file per pet in `watch-app/wear/src/main/assets/pets/`; the repo ships `cat.json`
-(a pixel cat we drew). Add `dog.json` and it joins the rotation — no code change.
+(a grey-blue pixel cat) and `dog.json` (a pixel shiba), both drawn by us. Drop in another file and it joins the
+rotation — no code change.
 
 ```json
 {
@@ -117,6 +118,11 @@ The pet is data, not code. One file per pet in `watch-app/wear/src/main/assets/p
 - `stand`, `step` and `blink` are required. `think.intro` plays once, then `think.loop` repeats — that is what the pet
   does while the AI is thinking (ours washes its face). Frame names in `think` are whatever you defined in `frames`.
 - `width_pct` is the pet's width as a percentage of the watch face.
+- `head_left: true` if the head is drawn on the left of the grid (the sprite is mirrored when it walks right).
+- `toy` (optional) gives the pet something to do while the AI talks or listens: `"ball"` — it chases a tennis ball
+  and kicks it away when it gets there; `"fish"` — it strolls over to a little fish, carries it around, sits down and
+  eats it, and a new one shows up a few seconds later (uses the frames `sit` and `wash1`). `speed` scales how fast it moves
+  (the cat is 0.5, the dog 1.6). No `toy` → it just wanders.
 - Which pet shows up (`CallPrefs.petMode`): `abao` (default — the PC may put `"pet": "<id>"` in the pass; otherwise one
   pet per day), `daily`, `random`, or a fixed id. To set it: `am start -n <package>/.CallActivity --es pet <id-or-mode>`.
 - The walking is in code and shared by all pets: random speed per leg, sudden stops, never over the face, never

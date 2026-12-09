@@ -1,0 +1,110 @@
+{
+ "id": "dog",
+ "name": "像素柴犬",
+ "cols": 16,
+ "rows": 8,
+ "width_pct": 30,
+ "listen_bubble": "♪",
+ "note": "我們自己畫的柴犬，可以公開。",
+ "palette": {
+  "B": "#E0A35E",
+  "D": "#B97A3A",
+  "W": "#FFF3E0",
+  "E": "#111111",
+  "N": "#111111",
+  "P": "#F28FA5",
+  "K": "#B97A3A"
+ },
+ "frames": {
+  "stand": [
+   ".B..B...........",
+   ".BB.BB......WBB.",
+   ".BBBBB.......BB.",
+   "BBEBEB........B.",
+   "NWWWWBBBBBBBBB..",
+   ".WWWBBBBBBBBBB..",
+   ".WWB.B....B.B...",
+   ".K.K......K.K..."
+  ],
+  "blink": [
+   ".B..B...........",
+   ".BB.BB......WBB.",
+   ".BBBBB.......BB.",
+   "BBBBBB........B.",
+   "NWWWWBBBBBBBBB..",
+   ".WWWBBBBBBBBBB..",
+   ".WWB.B....B.B...",
+   ".K.K......K.K..."
+  ],
+  "step": [
+   ".B..B...........",
+   ".BB.BB......WBB.",
+   ".BBBBB.......BB.",
+   "BBEBEB........B.",
+   "NWWWWBBBBBBBBB..",
+   ".WWWBBBBBBBBBB..",
+   "..WB.B....B.B...",
+   "..K.K......K.K.."
+  ],
+  "sit": [
+   ".B..B...........",
+   ".BB.BB...WBB....",
+   ".BBBBB....BB....",
+   "BBEBEB.....B....",
+   "NWWWWBBBBBB.....",
+   ".WWWBBBBBBB.....",
+   ".WWB.BBBBBBB....",
+   ".K.K.KBBBBBB...."
+  ],
+  "wag1": [
+   ".B..B...........",
+   ".BB.BB...WBB....",
+   ".BBBBB....BB....",
+   "BBEBEB.....B....",
+   "NPWWWBBBBBB.....",
+   ".WWWBBBBBBB.....",
+   ".WWB.BBBBBBB....",
+   ".K.K.KBBBBBB...."
+  ],
+  "wag2": [
+   ".B..B...........",
+   ".BB.BB....WBB...",
+   ".BBBBB.....BB...",
+   "BBEBEB.....B....",
+   "NPWWWBBBBBB.....",
+   ".WWWBBBBBBB.....",
+   ".WWB.BBBBBBB....",
+   ".K.K.KBBBBBB...."
+  ]
+ },
+ "think": {
+  "intro": [
+   [
+    "stand",
+    400
+   ],
+   [
+    "blink",
+    200
+   ],
+   [
+    "sit",
+    400
+   ]
+  ],
+  "loop": [
+   [
+    "wag1",
+    160
+   ],
+   [
+    "wag2",
+    160
+   ]
+  ],
+  "bubble": "🐾"
+ },
+ "toy": "ball",
+ "speed": 1.6,
+ "head_left": true
+}

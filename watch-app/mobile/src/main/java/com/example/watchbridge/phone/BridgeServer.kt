@@ -270,9 +270,14 @@ class BridgeServer : Service() {
                 else send("404 Not Found", """{"error":"看門狗還沒跑過"}""".toByteArray())
             }
             path.startsWith("/day") -> {
-                val d = Regex("d=([0-9-]+)").find(path)?.groupValues?.get(1)
-                    ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                // 12-10：以前只收純日期，非主錶的檔（日期_錶名.jsonl）電腦要不到（404）。現在也收 日期_錶名；
+                //   只准字母數字底線減號（MainWatchPolicy.safeDayName），而且解出來的檔一定要在資料夾裡面。
+                val asked = Regex("d=([^&\\s]+)").find(path)?.groupValues?.get(1)
+                    ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+                val d = if (asked == null) SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    else MainWatchPolicy.safeDayName(asked) ?: run { error("400 Bad Request", "bad_day", "d 只能是日期或 日期_錶名"); return }
                 val f = File(dir, "$d.jsonl")
+                if (f.canonicalFile.parentFile != dir.canonicalFile) { error("400 Bad Request", "bad_day", "d 只能是日期或 日期_錶名"); return }
                 if (f.exists()) send("200 OK", f.readBytes(), "application/x-ndjson")
                 else send("404 Not Found", """{"error":"no data for $d"}""".toByteArray())
             }

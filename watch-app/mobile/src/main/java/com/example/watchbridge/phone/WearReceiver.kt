@@ -128,12 +128,39 @@ class WearReceiver : WearableListenerService() {
         private val nodeNames = mutableMapOf<String, String>()
 
         fun fileNameFor(ctx: Context, day: String, node: String): String {
-            val name = synchronized(nodeNames) { nodeNames[node] } ?: (runCatching {
+            // 12-08（Fable 全面抓錯 App 3）：以前查不到錶的名字時用節點編號頂替，**而且把頂替值也記進快取**（行程一活好幾天）→
+            //   之後主錶的資料全寫進「日期_編號.jsonl」這個旁邊的檔，電腦只拉主檔以為資料停了，手機看門狗看到旁邊的檔在長又不報警。
+            //   只有真的查到名字才記；查不到這一次先用編號（下一塊會再查）。
+            val cached = synchronized(nodeNames) { nodeNames[node] }
+            val looked = if (cached != null) null else runCatching {
                 Tasks.await(Wearable.getNodeClient(ctx).connectedNodes, 10, java.util.concurrent.TimeUnit.SECONDS)
                     .firstOrNull { it.id == node }?.displayName
-            }.getOrNull() ?: node).also { synchronized(nodeNames) { nodeNames[node] = it } }
-            if (name.contains("Ultra", ignoreCase = true) || node.isEmpty()) return "$day.jsonl"
+            }.getOrNull()
+            if (!looked.isNullOrBlank()) synchronized(nodeNames) { nodeNames[node] = looked }
+            val name = cached ?: looked ?: node
+            if (isMainWatch(ctx, name, node)) return "$day.jsonl"
             return "${day}_" + name.replace(Regex("[^\\p{L}\\p{N}]+"), "") + ".jsonl"
+        }
+
+        /** 這支錶是不是「主錶」（資料寫進 日期.jsonl，電腦預設拉的那個檔）。
+         *  12-10 第一位試裝的人回報：以前寫死「名字有 Ultra 才是主錶」→ 別人用別款錶，資料全進 日期_型號.jsonl，
+         *  電腦只拉 日期.jsonl，判讀層整天沒資料、而且沒有任何錯誤。
+         *  現在：名字有 Ultra 照舊是主錶（原本的行為一點不變）；否則看記住的主錶；都沒有、而且這支手機從來沒收過主檔、
+         *  現在也沒有 Ultra 連著 → 這支就是主錶，記下來（之後再接第二支錶，第二支才會進旁邊的檔）。 */
+        fun isMainWatch(ctx: Context, name: String, node: String): Boolean {
+            if (node.isEmpty()) return true
+            val pref = ctx.getSharedPreferences("main_watch", Context.MODE_PRIVATE)
+            val remembered = pref.getString("node", null)
+            val hasPlainFiles = { File(ctx.filesDir, "手錶資料").list().orEmpty().any { MainWatchPolicy.isPlainDayFile(it) } }
+            val ultraConnected = {
+                runCatching {
+                    Tasks.await(Wearable.getNodeClient(ctx).connectedNodes, 10, java.util.concurrent.TimeUnit.SECONDS)
+                        .any { it.displayName.contains("Ultra", ignoreCase = true) }
+                }.getOrDefault(true)     // 問不到就當作有：寧可這一塊先進旁邊的檔，也不要搶走主錶的位置
+            }
+            val d = MainWatchPolicy.decide(name, node, remembered, hasPlainFiles, ultraConnected)
+            if (d.remember) { pref.edit().putString("node", node).putString("name", name).apply(); Log.i(TAG, "主錶記為 $name（$node）") }
+            return d.main
         }
 
         /** 收一塊生理資料：讀 asset → 照位移寫檔 → 寫成功才刪。回傳有沒有收成功。onDataChanged 與 sweep 共用。 */

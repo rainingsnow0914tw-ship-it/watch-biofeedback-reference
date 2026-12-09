@@ -357,7 +357,8 @@ class CallService : Service() {
 
 /** 一隻寵物＝assets/pets/ 底下一個 json。格式看 cat.json（那隻是我們自己畫的，可以公開）。 */
 class Pet(val id: String, val cols: Int, val rows: Int, val widthPct: Double, val palette: Map<Char, Int>, val frames: Map<String, Array<String>>,
-          val listenBubble: String, val thinkIntro: List<Pair<String, Long>>, val thinkLoop: List<Pair<String, Long>>, val thinkBubble: String)
+          val listenBubble: String, val thinkIntro: List<Pair<String, Long>>, val thinkLoop: List<Pair<String, Long>>, val thinkBubble: String,
+          val toy: String = "", val speed: Double = 1.0, val headLeft: Boolean = false)
 
 object Pets {
     private const val DIR = "pets"
@@ -382,7 +383,8 @@ object Pets {
         fun seq(a: org.json.JSONArray?): List<Pair<String, Long>> = if (a == null) emptyList() else (0 until a.length()).map { a.getJSONArray(it).let { e -> e.getString(0) to e.getLong(1) } }
         val th = j.optJSONObject("think")
         Pet(id, j.getInt("cols"), j.getInt("rows"), j.optDouble("width_pct", 30.0), pal, fr, j.optString("listen_bubble", "♪"),
-            seq(th?.optJSONArray("intro")), seq(th?.optJSONArray("loop")), th?.optString("bubble").orEmpty())
+            seq(th?.optJSONArray("intro")), seq(th?.optJSONArray("loop")), th?.optString("bubble").orEmpty(),
+            toy = j.optString("toy"), speed = j.optDouble("speed", 1.0), headLeft = j.optBoolean("head_left", false))
     }.getOrElse { Log.w(CallService.TAG, "寵物檔讀不到（$id）：$it"); Pet("", 1, 1, 1.0, emptyMap(), emptyMap(), "", emptyList(), emptyList(), "") }
 }
 
@@ -411,7 +413,91 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
     private var face = 1; private var pause = 0.0; private var lastT = 0L; private var legSpeed = 1.0
     private var thinkT0 = 0L; private var thinkStart = 0L; private var typeSide = 0
 
+    // 🎾🐟 寵物的玩具（寵物檔的 "toy"）：ball＝追球（跑得快、一蹦一蹦，碰到就踢走）；fish＝慢慢走去叼小魚、叼著晃、坐下吃掉，過一陣子再出現一條。
+    private val toyBmps = HashMap<String, android.graphics.Bitmap>()
+    private var toyPad = 0f
+    private val toyW = mapOf("ball" to 7.0, "fish" to 11.0)                 // 寬，佔錶面的百分比
+    private val toyGrid = mapOf(
+        "ball" to arrayOf(".YYY.", "YLYYY", "YYLYY", "YYYLY", ".YYY."),
+        "fish" to arrayOf("...SSSS...T", "..FFFFFF.TT", ".FEFFFFFFTT", "..FFFFFF.TT", "...SSSS...T"))
+    private val toyPal = mapOf('Y' to 0xFFD7EA4E.toInt(), 'L' to 0xFFF7FBE0.toInt(), 'F' to 0xFFE4EEF7.toInt(), 'S' to 0xFF9FB8CF.toInt(), 'E' to 0xFF111111.toInt(), 'T' to 0xFFFF9A3C.toInt())
+    private var bx = 40.0; private var by = 12.0; private var btx = 40.0; private var bty = 12.0
+    private var toyKind = ""; private var eatUntil = 0L; private var eatLen = 4000L; private var carryUntil = 0L; private var fishBack = 0L; private var fishOn = true
+    // 這一格玩具要怎麼畫（toyStep 算、drawPet 畫）
+    private var tShow = false; private var tLeft = 0.0; private var tBottom = 0.0; private var tRot = 0f; private var tFlip = 1f; private var tScale = 1f; private var tDy = 0f
+
+    private fun buildToys(w: Float) {
+        toyBmps.clear()
+        for ((k, g) in toyGrid) {
+            val cell = w * (toyW[k]!!.toFloat() / 100f) / g[0].length
+            toyPad = cell * 2.2f
+            val b = android.graphics.Bitmap.createBitmap((cell * g[0].length + toyPad * 2).toInt(), (cell * g.size + toyPad * 2).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b); val q = android.graphics.Paint()
+            fun cells(tint: Int?) { for (y in g.indices) for (x in g[y].indices) { val cc = toyPal[g[y][x]] ?: continue; q.color = tint ?: cc
+                c.drawRect(toyPad + x * cell, toyPad + y * cell, toyPad + (x + 1) * cell + 0.6f, toyPad + (y + 1) * cell + 0.6f, q) } }
+            q.maskFilter = android.graphics.BlurMaskFilter(cell * 1.4f, android.graphics.BlurMaskFilter.Blur.NORMAL); cells(0x99FFFFFF.toInt())
+            q.maskFilter = null; cells(null)
+            toyBmps[k] = b
+        }
+    }
+
+    private fun pickToy() { for (i in 0 until 300) { val x = 4 + Math.random() * 80; val y = Math.random() * 70
+        val ok = if (pet.toy == "fish") (inside(x - 29, y - 1) || inside(x + 10, y - 1)) else (inside(x - 6, y) && clearPath(x - 6, y))
+        if (ok && Math.hypot(x - px, y - py) > 16) { btx = x; bty = y; return } } }
+    /** 直直走向目標（不會隨機停）。回還差多遠。 */
+    private fun walkTo(dt: Double, speed: Double): Double {
+        val dx = tx - px; val dy = ty - py; val d = Math.hypot(dx, dy)
+        if (d < 0.6) return d
+        val st = minOf(d, speed * dt); px += dx / d * st; py += dy / d * st
+        if (Math.abs(dx) > 0.3) face = if (dx > 0) 1 else -1
+        return d
+    }
+    private class Look(var key: String = "stand", var extraY: Double = 0.0, var bub: String = "", var bubA: Float = 0f, var bubUp: Double = 15.0)
+    /** 說話／聽的時候：有玩具的寵物在玩玩具。照定案預覽（設計文件/通話動畫預覽.html 的 toyStep）。 */
+    private fun toyStep(t: Long, td: Double, dt: Double, vv: Float): Look {
+        val k = pet.toy; val o = Look()
+        if (toyKind != k) { toyKind = k; pickToy(); bx = btx; by = bty; fishOn = true; eatUntil = 0; carryUntil = 0 }
+        tRot = 0f; tFlip = 1f; tScale = 1f; tDy = 0f
+        if (k == "ball") {          // 球滾過去、衝過去，碰到就再踢走
+            bx += (btx - bx) * minOf(1.0, dt * 4); by += (bty - by) * minOf(1.0, dt * 4)
+            tShow = true; tLeft = bx; tBottom = by + Math.abs(Math.sin(td / 120)) * 2; tRot = ((td / 2) % 360).toFloat()
+            tx = bx - 6; ty = by
+            val d = walkTo(dt, 40 * pet.speed * (0.8 + vv * 0.4))
+            if (d < 1.2 && Math.hypot(btx - bx, bty - by) < 1) pickToy()
+            o.key = if ((t / 70) % 2 == 1L) "stand" else "step"; o.extraY = Math.abs(Math.sin(td / 90)) * 3
+            return o
+        }
+        // 小魚：魚在嘴邊的位置。頭畫在圖的左邊；畫面上頭朝右＝face 1（翻過來）、朝左＝face -1
+        fun atMouth(scale: Float) { val headR = face == 1; val mx = if (headR) px + 20.6 else px + 9.4
+            tLeft = if (headR) mx - 1 else mx - 10; tBottom = py + 3.5; tFlip = if (headR) 1f else -1f; tScale = scale; tShow = true }
+        if (eatUntil > t) {         // 坐下來吃：魚在嘴邊越吃越小
+            o.key = if ((t / 300) % 2 == 1L) "wash1" else "sit"; atMouth(maxOf(0.2f, (eatUntil - t).toFloat() / eatLen))
+            o.bub = "😋"; o.bubA = 0.9f; return o
+        }
+        if (eatUntil != 0L && eatUntil <= t) { eatUntil = 0; fishOn = false; fishBack = t + 5000 + (Math.random() * 5000).toLong() }
+        if (carryUntil > t) {       // 叼著魚到處晃，有點得意
+            if (walkTo(dt, 11 * pet.speed * 1.4) < 1) pick()
+            o.key = if ((t / 200) % 2 == 1L) "stand" else "step"; o.extraY = Math.abs(Math.sin(td / 200)) * 1.5; atMouth(1f)
+            o.bub = "🎵"; o.bubA = 0.7f
+            if (carryUntil - t < 60) { eatLen = 3500 + (Math.random() * 2000).toLong(); eatUntil = t + eatLen }
+            return o
+        }
+        if (!fishOn && t > fishBack) { pickToy(); bx = btx; by = bty; fishOn = true }
+        tShow = fishOn; tLeft = bx; tBottom = by; tDy = (Math.sin(td / 400) * 0.06).toFloat()        // 魚輕輕上下晃，比較顯眼
+        if (pause > 0) { pause -= dt; o.key = if (t % 3000 < 180) "blink" else "sit"; return o }    // 發呆
+        if (fishOn) { val okL = inside(bx - 29, by - 1); val okR = inside(bx + 10, by - 1)
+            var useL = px + 15 < bx; if (useL && !okL) useL = false; if (!useL && !okR) useL = true
+            tx = if (useL) bx - 29 else bx + 10; ty = by - 1 }
+        else if (Math.hypot(tx - px, ty - py) < 1) pick()
+        val d = walkTo(dt, 7 * pet.speed)
+        if (fishOn && d < 1.2) { face = if (tx < bx) 1 else -1; carryUntil = t + 3500 + (Math.random() * 2500).toLong(); pick(); return o }   // 叼起來
+        if (!fishOn && Math.random() < dt * 0.5) pause = 1.5 + Math.random() * 3      // 懶：常常停下來發呆
+        o.key = if ((t / 260) % 2 == 1L) "stand" else "step"
+        return o
+    }
+
     private fun buildPet(w: Float) {
+        buildToys(w)
         petBmps.clear()
         val cell = w * (pet.widthPct.toFloat() / 100f) / pet.cols
         pad = cell * 2.2f
@@ -535,7 +621,11 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
         if (state != prev) { prev = state; thinkT0 = t; pause = 0.0
             if (state == "think") { typeSide = if (px + petW / 2 < 50) -1 else 1; tx = if (typeSide < 0) 2.0 else 98.0 - petW; ty = 38.7; thinkStart = 0L } else pick() }
         var key = "stand"; var extraY = 0.0; var rot = 0f; var bub = ""; var bubCol = 0; var bubA = 0f; var bubDx = 12.0; var bubUp = 12.0
-        when (state) {
+        tShow = false
+        val playing = state != "think" && pet.toy.isNotEmpty() && toyBmps.containsKey(pet.toy)
+        if (playing) { val o = toyStep(t, td, dt, if (state == "talk") v else 0.3f)
+            key = o.key; extraY = o.extraY; bub = o.bub; bubA = o.bubA; bubUp = o.bubUp; bubCol = 0xFFFFFF }
+        else when (state) {
             "talk" -> {     // 到處跑＋跟著阿寶說話的節奏跳
                 extraY = Math.abs(Math.sin(td / 140)) * v * 4
                 if (pause > 0) { pause -= dt; key = if (t % 1800 < 150) "blink" else "stand" }
@@ -567,12 +657,22 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
         val left = px.toFloat() * u; val bottom = w - (py + extraY).toFloat() * u
         val cw = petW.toFloat() * u; val ch = petH.toFloat() * u
         c.save()
-        c.translate(left + cw / 2, bottom - ch / 2); c.scale(face.toFloat(), 1f); c.rotate(rot)
+        c.translate(left + cw / 2, bottom - ch / 2); c.scale(face.toFloat() * (if (pet.headLeft) -1f else 1f), 1f); c.rotate(rot)   // 頭畫在左邊的寵物（head_left）往右走要翻過來，才不會倒退走
         p.reset(); p.isFilterBitmap = false
         c.drawBitmap(b, -cw / 2 - pad, -ch / 2 - pad, p)
         c.restore()
         if (bub.isNotEmpty()) { p.reset(); p.isAntiAlias = true; p.textSize = w * 0.05f; p.color = 0xFF000000.toInt() or bubCol; p.alpha = (bubA * 255).toInt().coerceIn(0, 255)
             c.drawText(bub, (px + bubDx).toFloat() * u, w - (py + bubUp).toFloat() * u, p) }
+        val tb = toyBmps[pet.toy]
+        if (playing && tShow && tb != null) {       // 玩具畫在寵物上面（叼在嘴邊才看得到）
+            val tw = (toyW[pet.toy] ?: 10.0).toFloat() * u; val th = tw * toyGrid[pet.toy]!!.size / toyGrid[pet.toy]!![0].length
+            c.save()
+            c.translate(tLeft.toFloat() * u + tw / 2, w - tBottom.toFloat() * u - th / 2 + tDy * th * -1f)
+            c.rotate(tRot); c.scale(tFlip * tScale, tScale)
+            p.reset(); p.isFilterBitmap = false
+            c.drawBitmap(tb, -tw / 2 - toyPad, -th / 2 - toyPad, p)
+            c.restore()
+        }
     }
 }
 

@@ -55,10 +55,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import datetime as dt
 import socket
 import sys
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -203,6 +205,28 @@ def _valid_jsonl_bytes(data: bytes) -> bool:
         return False
 
 
+def pick_day_file(files, day: str) -> str | None:
+    """/status 的 files 裡，挑「這一天」最大的那個檔名（不含 .jsonl）。主檔（純日期）有就用主檔。純邏輯，方便測。"""
+    best, size = None, -1
+    for f in files or []:
+        if not isinstance(f, dict):
+            continue
+        name, b = str(f.get("day") or ""), f.get("bytes")
+        if name == day and isinstance(b, (int, float)) and b > 0:
+            return day
+        if name.startswith(day + "_") and isinstance(b, (int, float)) and b > size and re.fullmatch(r"[\w-]{1,80}", name):
+            best, size = name, b
+    return best
+
+
+def fallback_day_name(ip: str, day: str) -> str | None:
+    try:
+        name = pick_day_file(json.loads(_get(ip, "/status", timeout=30)).get("files"), day)
+    except Exception:
+        return None
+    return name if name and name != day else None
+
+
 def pull_day(ip: str, day: str, allow_valid_refresh: bool = False) -> Path | None:
     """抓一天的資料存檔。回存到哪。"""
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -210,8 +234,18 @@ def pull_day(ip: str, day: str, allow_valid_refresh: bool = False) -> Path | Non
     try:
         data = _get(ip, f"/day?d={day}", timeout=240)
     except Exception as e:
-        print(f"  抓不到 {day}：{e}")
-        return None
+        # 12-10 第一位試裝的人回報：手機把他的錶當成「非主錶」，資料在 日期_錶名.jsonl，這裡要 日期.jsonl 永遠 404，
+        #   判讀層整天沒資料、也沒有任何錯誤。找不到主檔時問手機有哪些檔，拿這一天最大的那個，並且明說。
+        alt = fallback_day_name(ip, day) if "404" in str(e) else None
+        if not alt:
+            print(f"  抓不到 {day}：{e}")
+            return None
+        try:
+            data = _get(ip, "/day?d=" + urllib.parse.quote(alt), timeout=240)
+            print(f"  ⚠ {day} 沒有主檔，改拉「{alt}」（手機把這支錶記成非主錶；手機 App 0.64 起會自己認主錶）")
+        except Exception as e2:
+            print(f"  抓不到 {day}（主檔沒有，改拉 {alt} 也失敗：{e2}）")
+            return None
     if out.exists():
         old = out.read_bytes()
         if old == data:

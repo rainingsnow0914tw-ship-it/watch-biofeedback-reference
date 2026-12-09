@@ -139,6 +139,8 @@
 
 ## 更新紀錄
 
+- **2026-12-10　主錶不再限定 Ultra**（The main watch no longer has to be an "Ultra"）：第一位試裝的人回報——手機 App 以前寫死「名字有 Ultra 才是主錶」，別款錶的資料全存到 `日期_型號.jsonl`，電腦只拿 `日期.jsonl`，判讀層整天沒資料、而且沒有任何錯誤。現在：全新手機上唯一的那支錶自動當主錶並記住（`MainWatchPolicy.kt`）；`/day` 也收 `日期_錶名`（有路徑檢查）；`watch_puller.py` 找不到主檔時改拉當天最大的檔並明說。手機 App 0.64。**還沒在非 Ultra 的真錶上驗過。**
+- **2026-12-10　通話畫面的寵物有玩具了**（Pets with toys on the call screen）：柴犬追網球、小貓慢慢走去叼小魚吃掉；寵物檔多了 `toy`、`speed`、`head_left`。倉庫附灰藍小貓和柴犬兩隻，格式見 [`docs/watch-call.md`](docs/watch-call.md)。錶 App code137。
 - **2026-12-09　錶上講電話**（Talk to your AI on the watch — speak, listen, interrupt）：對著錶講、錶的喇叭直接回答、可以插話。錶只當話筒（藍牙串流 16kHz 聲音到手機），手機開 OpenAI 即時語音。實測一通 4 分 23 秒：講完到聽到回答約 2 秒、藍牙沒斷、沒有回音。通話畫面有一隻會亂走的像素寵物，**換一個 json 檔就能放你自己的**。怎麼做、踩過的坑（通行證只能用一次、通話音量每個出口各記一份）、量到的數字：[`docs/watch-call.md`](docs/watch-call.md)。同一版：要按「安裝」時錶會用專屬節奏強震＋響兩聲（`UpdateService.kt`）。這一版只在作者的錶上跑過。
 - **2026-12-09　路徑改成英文**（Paths are now English）：`手錶app/` → `watch-app/`、`穿戴橋接/` → `bridge/`、`司機先生專用/` → `chores-helper/`；README 點到的檔也一起改（`watch_brain.py`、`call_phone.py`、`install_watch.sh`、`docs/demo-conversation.md`、`docs/realtime-voice.md`、`docs/bluetooth-update.md`、`chores-helper/stuck-log.md`）。內容沒變，測試改前改後一樣全過，錶與手機 App 從英文路徑編譯過。`bridge/` 底下其他中文檔名之後分批改。
 - **2026-12-09　錶 App code130：陪數卡**（A count-along card on the watch）：電腦送一張卡 `card = "timer:<秒>:<動作>"`，錶上出「▶ 開始」；按下去每 10 秒短震一下、最後 3 秒每秒震、時間到長震兩下，並自動回報「<動作>做完了（錶陪數 N 秒）」；中途收起會回報做到幾秒。作者實際用它陪做橋式，覺得「好像有人陪著一起做」。同版也帶上情境圖：卡片最上面放一張會眨眼、會翻頁的阿寶小圖（運動、上課、關燈、看錶…八種）。程式在 `watch-app/wear/.../Talk.kt` 的 `SayCardActivity`。
