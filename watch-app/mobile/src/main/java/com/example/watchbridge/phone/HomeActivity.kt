@@ -11,6 +11,7 @@ import android.os.Vibrator
 import android.speech.RecognizerIntent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.content.pm.PackageManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -80,6 +81,14 @@ class HomeActivity : Activity() {
     }
 
     inner class Bridge {
+        // Voice call: the screen times out after a few minutes -> Activity pauses -> WebView stops -> mic and call drop.
+        // Keep the screen on (dimmed to save battery) while a call is live; restore when it ends.
+        @JavascriptInterface fun awake(on: Boolean) = runOnUiThread {
+            val lp = window.attributes
+            if (on) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.08f }
+            else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            window.attributes = lp
+        }
         @JavascriptInterface fun ready() = runOnUiThread { web.requestApplyInsets() }
         /** 12-05 觸感互動：摸、搔、按住時震一下。pattern＝「震,停,震…」毫秒，最多 2 秒。 */
         @JavascriptInterface fun buzz(pattern: String): Boolean = runCatching {

@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.watchbridge"
         minSdk = 30
         targetSdk = 35
-        versionCode = 64
-        versionName = "0.64-main-watch"
+        versionCode = 65
+        versionName = "0.65-call-screen-awake"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {

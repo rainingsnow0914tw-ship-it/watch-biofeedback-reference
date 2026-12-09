@@ -196,7 +196,7 @@ function vlog(her,ab){try{A.rtLog(JSON.stringify({t:new Date(Date.now()-new Date
 function vshow(s){$("vcs").textContent=s}
 function vcap(who,s){if(!s)return;var p=document.createElement("p");p.className=who;p.textContent=s;var c=$("vcl");c.appendChild(p);while(c.children.length>4)c.firstChild.remove()}
 function vend(why){if(V.her)vlog(V.her,"");clearInterval(V.tm);try{V.dc&&V.dc.close()}catch(e){}try{V.pc&&V.pc.close()}catch(e){}
-  if(V.mic)V.mic.getTracks().forEach(function(k){k.stop()});V={pc:null,dc:null,mic:null,t0:0,her:"",tm:null,done:{},out:{}};$("vc").hidden=true;$("state").textContent=why||mood}
+  if(V.mic)V.mic.getTracks().forEach(function(k){k.stop()});try{A&&A.awake&&A.awake(false)}catch(e){}V={pc:null,dc:null,mic:null,t0:0,her:"",tm:null,done:{},out:{}};$("vc").hidden=true;$("state").textContent=why||mood}
 async function vstart(){
   if(V.pc)return vend("聊完了 💜");
   var p=parse(A&&A.rt?A.rt():"",{});
@@ -205,11 +205,13 @@ async function vstart(){
   try{
     var pc=new RTCPeerConnection();V.pc=pc;
     pc.ontrack=function(e){$("vca").srcObject=e.streams[0]};
+    pc.onconnectionstatechange=function(){var s=pc.connectionState;if(V.pc===pc&&(s==="failed"||s==="disconnected"||s==="closed"))vend("通話斷線了 📵 再按一次「聊」就能接回來")};   /* if the call drops, say so instead of still showing "listening" */
     V.mic=await navigator.mediaDevices.getUserMedia({audio:true});pc.addTrack(V.mic.getTracks()[0]);
     var dc=pc.createDataChannel("oai-events");V.dc=dc;dc.onmessage=vmsg;
     var o=await pc.createOffer();await pc.setLocalDescription(o);
     var ans=A.rtSdp(o.sdp,p.value,"");if(/^ERR/.test(ans))throw new Error(ans);
     await pc.setRemoteDescription({type:"answer",sdp:ans});
+    try{A&&A.awake&&A.awake(true)}catch(e){}   /* keep the screen on (dimmed) during a call: when the screen times out the Activity pauses, the WebView stops, and the mic and call drop */
     V.t0=Date.now();var mx=(p.max_min||20)*6e4;
     V.tm=setInterval(function(){var s=Math.floor((Date.now()-V.t0)/1000);$("vct").textContent=Math.floor(s/60)+":"+("0"+s%60).slice(-2);
       if(Date.now()-V.t0>mx)vend("聊了 "+(p.max_min||20)+" 分鐘，先休息一下 💜")},1000);
