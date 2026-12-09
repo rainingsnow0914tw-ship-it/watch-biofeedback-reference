@@ -1147,7 +1147,7 @@ class CollectorService : Service() {
                     if (i.getBooleanExtra("stop", false)) {
                         Siren.stop(); Log.i(TAG, "警報聲：停")
                     } else {
-                        val secs = i.getIntExtra("secs", 15)
+                        val secs = i.getIntExtra("secs", 15).coerceIn(1, 90)   // 12-08（Fable 全面抓錯 App 8）：測試入口的秒數以前沒上限，警報一定要會停
                         val audible = Siren.start(this@CollectorService, secs)
                         Log.i(TAG, "警報聲測試 ${secs}s → ${if (audible) "有聲" else "⚠ 被靜音，人聽不到"}")
                     }

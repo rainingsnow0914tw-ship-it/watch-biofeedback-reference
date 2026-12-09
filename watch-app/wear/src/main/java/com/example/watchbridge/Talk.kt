@@ -720,14 +720,27 @@ object QuickSaid {
     fun send(ctx: android.content.Context, text: String) {
         Thread {
             val payload = JSONObject().put("t", System.currentTimeMillis()).put("text", text).put("quick", true).toString().toByteArray(Charsets.UTF_8)
-            val sent = runCatching {
-                val nodes = Tasks.await(Wearable.getNodeClient(ctx).connectedNodes)
-                var n = 0
-                for (node in nodes) { Tasks.await(Wearable.getMessageClient(ctx).sendMessage(node.id, TalkActivity.SAID_PATH, payload)); n++ }
-                n
-            }.onFailure { Log.e("WatchBridge", "快速回覆送不出去", it) }.getOrDefault(0)
+            // 12-08（Fable 全面抓錯 App 4，code128）：以前按「做了／對／不是」那一秒手機剛好沒連上 → 只多震 0.14 秒、卡片照關、這句直接不見，
+            
+            
+            var sent = 0
+            for (attempt in 0 until 4) {
+                sent = runCatching {
+                    val nodes = Tasks.await(Wearable.getNodeClient(ctx).connectedNodes, 5, java.util.concurrent.TimeUnit.SECONDS)
+                    var n = 0
+                    for (node in nodes) { Tasks.await(Wearable.getMessageClient(ctx).sendMessage(node.id, TalkActivity.SAID_PATH, payload), 5, java.util.concurrent.TimeUnit.SECONDS); n++ }
+                    n
+                }.onFailure { Log.e("WatchBridge", "快速回覆送不出去（第 ${attempt + 1} 次）", it) }.getOrDefault(0)
+                if (sent > 0) break
+                runCatching { Thread.sleep(2000) }
+            }
             runCatching {
-                ctx.getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(if (sent > 0) 60 else 200, VibrationEffect.DEFAULT_AMPLITUDE))
+                ctx.getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(if (sent > 0) 60 else 600, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+            if (sent == 0) runCatching {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching { android.widget.Toast.makeText(ctx, "沒送出去 🙏 手機沒連上，等一下再跟阿寶說一次", android.widget.Toast.LENGTH_LONG).show() }
+                }
             }
         }.start()
     }
@@ -861,6 +874,8 @@ class SayService : WearableListenerService() {
         var buzz = ""      
         var ask = false    
         var wake = false   // 11-06 code96 睡眠部叫床：略過安靜模式／勿擾，一定唸＋強震
+        var card = ""      // 12-09 code129 卡片身分：電腦給的（fruit、rem:…）；按「做了」時接在那句話尾巴送回去，電腦才知道是哪一張
+        var scene = ""     // 12-07 code121 情境圖：電腦說這張卡是哪個功能（med/cpd/english/redlight/watch/beauty/fitness/academy），卡片上放對應的阿寶
         if (raw.startsWith("{")) {
             runCatching { JSONObject(raw) }.getOrNull()?.let { j ->
                 text = j.optString("text", raw).trim()
@@ -868,6 +883,8 @@ class SayService : WearableListenerService() {
                 buzz = j.optString("buzz", "")
                 ask = j.optBoolean("ask", false)
                 wake = j.optBoolean("wake", false)
+                scene = j.optString("scene", "")
+                card = j.optString("card", "")
             }
         }
         if (text.isBlank()) return
@@ -902,7 +919,7 @@ class SayService : WearableListenerService() {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         runCatching {
             startActivity(Intent(this, SayCardActivity::class.java)
-                .putExtra("text", text).putExtra("spoken", willSpeak).putExtra("ask", ask).putExtra("wake", wake).putExtra("remind", buzz == "remind").putExtra("hush", hush)
+                .putExtra("text", text).putExtra("scene", scene).putExtra("spoken", willSpeak).putExtra("ask", ask).putExtra("wake", wake).putExtra("remind", buzz == "remind").putExtra("hush", hush).putExtra("card", card)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }.onFailure { Log.w(TAG, "開不了卡片畫面，通知還在", it) }
         if (willSpeak) main.postDelayed({ speak(text, wake) }, SPEAK_DELAY_MS)
@@ -998,8 +1015,54 @@ class SayCardActivity : Activity() {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_HORIZONTAL
             setPadding(34, 44, 34, 60)   // 圓錶：上下留多一點，角落不被切
-            addView(TextView(this@SayCardActivity).apply {
-                this.text = if (quietNow) "$title 🤫" else title   // 🤫＝這張沒唸，是安靜模式／勿擾
+            
+            
+            var hasPic = false
+            intent.getStringExtra("scene")?.takeIf { it.isNotBlank() }?.let { sc ->
+                val rid = resources.getIdentifier("abao_s_$sc", "drawable", packageName)
+                if (rid != 0) addView(android.widget.ImageView(this@SayCardActivity).apply {
+                    hasPic = true
+                    setImageResource(rid); scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setOval(0, 0, v.width, v.height) }
+                    }
+                    clipToOutline = true
+                    layoutParams = (resources.displayMetrics.widthPixels * 8 / 10).let { sz -> android.widget.LinearLayout.LayoutParams(sz, sz) }.apply { bottomMargin = -34; gravity = android.view.Gravity.CENTER_HORIZONTAL }   // code123：錶面八成，下緣讓「回阿寶」疊上來
+                    // 彈出來（小→大、有一點回彈），之後輕輕上下浮＋呼吸
+                    
+                    //          改成自己逐格算（postOnAnimation），不吃系統動畫開關；30 秒後停在原位省電。
+                    scaleX = 0.4f; scaleY = 0.4f; alpha = 0f
+                    val iv = this; val over = android.view.animation.OvershootInterpolator(1.8f)
+                    var t0 = -1L; var seen = false; var lastTick = -1L
+                    
+                    //          順序：原圖 1.2 秒 → f1（眨眼 0.16 秒）→ 原圖 0.6 秒 → f2、f3…各 1 秒，循環。沒有幀的情境照舊只浮動。
+                    val frames = listOf(rid) + (1..5).mapNotNull { i -> resources.getIdentifier("abao_s_${sc}_f$i", "drawable", packageName).takeIf { it != 0 } }
+                    val seq = mutableListOf(0 to 1200L)
+                    for (i in 1 until frames.size) { seq += i to (if (i == 1) 160L else 1000L); if (i == 1) seq += 0 to 600L }
+                    val cycle = seq.sumOf { it.second }; var shown = 0
+                    fun frameAt(ms: Long): Int { if (frames.size < 2) return 0; var r = ms % cycle; for ((f, d) in seq) { if (r < d) return f; r -= d }; return 0 }
+                    val tick = object : Runnable { override fun run() {
+                        if (iv.isAttachedToWindow) seen = true else if (seen) return
+                        val now = android.os.SystemClock.uptimeMillis(); if (t0 < 0) t0 = now
+                        
+                        //          改成：一格跟上一格隔超過 1 秒＝剛亮回來 → 從頭（含彈出）再播；不再 30 秒停（螢幕暗時系統本來就不畫）。
+                        if (lastTick > 0 && now - lastTick > 1000) { t0 = now; iv.scaleX = 0.4f; iv.scaleY = 0.4f; iv.alpha = 0f }
+                        lastTick = now
+                        val t = (now - t0).toFloat()
+                        if (t < 550f) { val p = t / 550f; val s = 0.4f + 0.6f * over.getInterpolation(p); iv.scaleX = s; iv.scaleY = s; iv.alpha = minOf(1f, p * 1.6f) }
+                        else if (true) {
+                            
+                            iv.scaleX = 1f; iv.scaleY = 1f; iv.alpha = 1f; iv.translationY = 0f
+                            if (frames.size < 2) return
+                            val f = frameAt((t - 550f).toLong()); if (f != shown) { shown = f; iv.setImageResource(frames[f]) } }
+                        else { iv.scaleX = 1f; iv.scaleY = 1f; iv.translationY = 0f; iv.alpha = 1f; if (shown != 0) iv.setImageResource(frames[0]); return }
+                        iv.postOnAnimation(this)
+                    } }
+                    post(tick)
+                })
+            }
+            if (!hasPic || quietNow) addView(TextView(this@SayCardActivity).apply {   // code123：有圖就不放名字（安靜模式還是留 🤫）
+                this.text = if (hasPic) "🤫" else if (quietNow) "$title 🤫" else title   // 🤫＝這張沒唸，是安靜模式／勿擾
                 textSize = 14f; setTextColor(accentC); gravity = android.view.Gravity.CENTER; setPadding(0, 0, 0, 8)
             })
             
@@ -1021,11 +1084,63 @@ class SayCardActivity : Activity() {
                 setLineSpacing(0f, 1.2f)
                 setShadowLayer(6f, 0f, 2f, Color.parseColor("#80000000"))
             })
+            
+            //   電腦送 card="timer:<秒>:<動作>"（卡片身分這條路手機、雲端都已經透傳，不用改它們）。按「開始」→ 每 10 秒短震、最後 3 秒每秒震、
+            //   時間到長震兩下＋送回「<動作>做完了（錶陪數 N 秒）」→ 電腦記進運動紀錄。中途按收起 → 送回做到幾秒。
+            val timerCard = intent.getStringExtra("card").orEmpty().trim()
+            if (timerCard.startsWith("timer:")) {
+                val parts = timerCard.split(":")
+                val total = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(10, 600) ?: 60
+                val what = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: "運動"
+                val big = TextView(this@SayCardActivity).apply {
+                    this.text = "${total}"; textSize = 44f; setTextColor(accentC); gravity = android.view.Gravity.CENTER
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD; visibility = android.view.View.GONE
+                }
+                addView(big)
+                addView(pill("▶ 開始（${total} 秒）", accentC, Color.BLACK, 18f).apply {
+                    val btn = this
+                    setOnClickListener {
+                        if (timerRun != null) return@setOnClickListener
+                        btn.visibility = android.view.View.GONE; big.visibility = android.view.View.VISIBLE
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        btn.removeCallbacks(autoClose)   // 同一個視窗共用一個 handler：數的時候不被 10 分鐘保險收掉
+                        val vib = getSystemService(Vibrator::class.java)
+                        fun buzz(ms: Long) = runCatching { vib.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)) }
+                        val start = android.os.SystemClock.uptimeMillis(); var lastSec = -1
+                        buzz(120)
+                        timerWhat = what; timerStart = start
+                        val r = object : Runnable { override fun run() {
+                            val gone = ((android.os.SystemClock.uptimeMillis() - start) / 1000).toInt()
+                            val left = total - gone
+                            if (left <= 0) {
+                                timerRun = null
+                                runCatching { vib.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400), -1)) }
+                                big.text = "✅"; big.textSize = 40f
+                                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                QuickSaid.send(applicationContext, "${what}做完了（錶陪數 ${total} 秒）[卡:$timerCard]")
+                                big.postDelayed({ finish() }, 4000)
+                                return
+                            }
+                            if (gone != lastSec) {
+                                lastSec = gone
+                                big.text = "$left"
+                                if (gone > 0 && (gone % 10 == 0 || left <= 3)) buzz(if (left <= 3) 60 else 90)
+                            }
+                            big.postDelayed(this, 200)
+                        } }
+                        timerRun = r; big.post(r)
+                    }
+                }, android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { setMargins(0, dp(12), 0, 0); gravity = android.view.Gravity.CENTER_HORIZONTAL })
+            }
             if (intent.getBooleanExtra("remind", false)) {
                 
                 //   點了就走 /said（跟講話同一條路），電腦收到就不再追叫。
                 addView(pill("✅ 做了", accentC, Color.BLACK, 17f).apply {
-                    setOnClickListener { QuickSaid.send(applicationContext, "做了（我按了提醒卡上的「做了」）"); Speaker.stop(); finish() }
+                    
+                    val cardId = intent.getStringExtra("card").orEmpty().trim()
+                    setOnClickListener { QuickSaid.send(applicationContext, "做了（我按了提醒卡上的「做了」）" + (if (cardId.isNotEmpty()) "[卡:$cardId]" else "")); Speaker.stop(); finish() }
                 }, android.widget.LinearLayout.LayoutParams(
                     android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { setMargins(0, dp(12), 0, 0); gravity = android.view.Gravity.CENTER_HORIZONTAL })
@@ -1074,7 +1189,17 @@ class SayCardActivity : Activity() {
         root.postDelayed(autoClose, SayService.SHOW_MS)   // 保險：10 分鐘沒點也收掉
     }
 
+    // code130 陪數卡：正在數的那一輪（中途收起要送回做到幾秒）
+    private var timerRun: Runnable? = null
+    private var timerWhat = ""
+    private var timerStart = 0L
+
     override fun onDestroy() {
+        if (timerRun != null) {   // 還沒數完就收起／被下一張蓋掉 → 告訴電腦做到幾秒
+            val sec = ((android.os.SystemClock.uptimeMillis() - timerStart) / 1000).toInt()
+            if (sec >= 5) QuickSaid.send(applicationContext, "${timerWhat}做了 ${sec} 秒，先停了（錶陪數中途收起）")
+            timerRun = null
+        }
         wake?.let { if (it.isHeld) runCatching { it.release() } }
         wake = null
         super.onDestroy()

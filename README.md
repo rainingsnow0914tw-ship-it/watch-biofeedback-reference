@@ -139,6 +139,14 @@
 
 ## 更新紀錄
 
+- **2026-12-09　路徑改成英文**（Paths are now English）：`手錶app/` → `watch-app/`、`穿戴橋接/` → `bridge/`、`司機先生專用/` → `chores-helper/`；README 點到的檔也一起改（`watch_brain.py`、`call_phone.py`、`install_watch.sh`、`docs/demo-conversation.md`、`docs/realtime-voice.md`、`docs/bluetooth-update.md`、`chores-helper/stuck-log.md`）。內容沒變，測試改前改後一樣全過，錶與手機 App 從英文路徑編譯過。`bridge/` 底下其他中文檔名之後分批改。
+- **2026-12-09　錶 App code130：陪數卡**（A count-along card on the watch）：電腦送一張卡 `card = "timer:<秒>:<動作>"`，錶上出「▶ 開始」；按下去每 10 秒短震一下、最後 3 秒每秒震、時間到長震兩下，並自動回報「<動作>做完了（錶陪數 N 秒）」；中途收起會回報做到幾秒。作者實際用它陪做橋式，覺得「好像有人陪著一起做」。同版也帶上情境圖：卡片最上面放一張會眨眼、會翻頁的阿寶小圖（運動、上課、關燈、看錶…八種）。程式在 `watch-app/wear/.../Talk.kt` 的 `SayCardActivity`。
+- **2026-12-09　設計筆記（電腦端，這些程式還不在倉庫裡）**（Design notes; the PC-side code for these isn't released yet）：
+  - **下大雨就讓人自然醒**：叫醒前先讀官方的暴雨警告；紅色或黑色警告生效中、而且當天行事曆沒有重要的約，就跳過這天的叫醒，而且**不送任何「今天不叫你了」的通知**（那則通知本身就會把人吵醒）。查不到警告或讀不到行事曆，一律照常叫。
+  - **睡眠日記用講的**：早上隨口說一句「昨晚好冷，一直醒」，就記進那晚的紀錄，並粗分原因（冷、熱、做夢、貓、心裡掛著事…），久了看得出規律；醒來後幾小時內，阿寶會找個自然的時機問一次睡得怎樣。
+  - **說「我要睡了」時順便講天氣**：讀氣象預報，今晚明顯變冷就提醒把毯子鋪好；隔天回暖就提醒拿掉一層。沒變化就不講。
+  - **洗澡前先攔一下做運動**：說要去洗澡時，阿寶先說「等一下，先做 N 秒橋式再去洗」，並送上面那張陪數卡；做完問一句輕不輕鬆，輕鬆就下次多 30 秒、太累就少 30 秒（1～3 分鐘之間調）。
+
 - **2026-12-09　第一位路人試裝**：補上「想裝之前先看」一節（即時語音地區限制與 Google 走法、三星套件編不過、沒附常駐迴圈、JDK 21、錶腦退回句、自家專案別上網搜）。只改說明，程式沒動。
 - **出國實測（下半場）**：同一趟旅行後半段又撞出七個：旅館網段跟家裡撞號被當成回家、同一個 Wi-Fi 卻互相連不到（用戶端隔離）、台詞裡手寫的鐘點過期、關鍵字觸發改成把做得到的事交給模型選、給事實不給鐵律、語音辨識錯字要回推、開著 VPN 時備份照樣吃漫遊流量。同一份筆記的第 7～13 條：[出國實測筆記](https://github.com/rainingsnow0914tw-ship-it/watch-companion-brain/blob/main/docs/%E5%87%BA%E5%9C%8B%E5%AF%A6%E6%B8%AC%E7%AD%86%E8%A8%98.md)。這裡的參考實作還沒有跟上這些修正。
 - **出國實測**：帶著它出國幾天，撞出六個在家測不到的問題（腦看不到錶面的時間、「看不到」被當成「在家」、給了工具卻沒用……）。筆記和通用修法放在 B 版：[出國實測筆記](https://github.com/rainingsnow0914tw-ship-it/watch-companion-brain/blob/main/docs/%E5%87%BA%E5%9C%8B%E5%AF%A6%E6%B8%AC%E7%AD%86%E8%A8%98.md)。這個倉庫的手機 App 還沒同步「回報時區與位置」那一版。
@@ -148,9 +156,9 @@
 ## 目錄
 
 ```
-watch-app/        Wear OS（wear/）與手機（mobile/）原始碼，package 為 com.example.watchbridge
-bridge/        電腦端 Python：收集、摘要、判讀、對講機管線、診斷工具、回歸測試
-docs/           架構、建置、資料品質、安全界線、發布
+watch-app/       Wear OS（wear/）與手機（mobile/）原始碼，package 為 com.example.watchbridge
+bridge/          電腦端 Python：收集、摘要、判讀、對講機管線、診斷工具、回歸測試
+docs/            架構、建置、資料品質、安全界線、發布
 config/         設定檔範本（真正的設定不進版控）
 tools/          離線驗證與隱私檢查
 ```
