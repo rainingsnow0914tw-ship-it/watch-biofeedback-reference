@@ -23,6 +23,8 @@
 6. **即時語音問你自己的專案，它可能跑去上網搜**（他問自己的計畫，被答成一部電視劇）。在提示詞寫清楚：自己的事只照記憶回答，不知道就說不知道；外面的事才上網。
 7. 其他小坑：當時資料夾還是中文名（手錶app、穿戴橋接），他預防性改成英文才建，沒驗證不改會不會壞（2026-12-09 起倉庫已經改成英文路徑 `watch-app/`、`bridge/`、`chores-helper/`）；錶的 adb 要走無線偵錯，錶要連 Wi-Fi、配對碼要看錶唸，錶的 IP 之後會變；`claude -p` 出現 `OAuth session expired` 時 AI 自己登不了，要本人在終端機跑 `claude` 再 `/login`。
 
+**手機＋錶這一半有引導腳本了（Windows）**：`powershell -ExecutionPolicy Bypass -File tools\setup_phone_watch.ps1`。它會找 adb、找 Java 21（沒有就幫你用 winget 裝）、寫好 `local.properties`、檢查三星套件、用 `gradlew` 編譯、裝到手機和錶、代開能代開的權限；要你按的地方（允許 USB 偵錯、錶的配對碼）會停下來說按哪裡。先跑 `-CheckOnly` 只檢查不安裝。電腦端（`bridge/`）還是照下面說明自己接。
+
 他最想改的一句話已經放在第 1 條。還有卡住的地方，歡迎照 [`chores-helper/stuck-log.md`](chores-helper/stuck-log.md) 的格式記下來。
 
 ## 先看 85 秒
@@ -142,6 +144,7 @@
 - **2026-12-10　主錶不再限定 Ultra**（The main watch no longer has to be an "Ultra"）：第一位試裝的人回報——手機 App 以前寫死「名字有 Ultra 才是主錶」，別款錶的資料全存到 `日期_型號.jsonl`，電腦只拿 `日期.jsonl`，判讀層整天沒資料、而且沒有任何錯誤。現在：全新手機上唯一的那支錶自動當主錶並記住（`MainWatchPolicy.kt`）；`/day` 也收 `日期_錶名`（有路徑檢查）；`watch_puller.py` 找不到主檔時改拉當天最大的檔並明說。手機 App 0.64。**還沒在非 Ultra 的真錶上驗過。**
 - **2026-12-10　通話畫面的寵物有玩具了**（Pets with toys on the call screen）：柴犬追網球、小貓慢慢走去叼小魚吃掉；寵物檔多了 `toy`、`speed`、`head_left`。倉庫附灰藍小貓和柴犬兩隻，格式見 [`docs/watch-call.md`](docs/watch-call.md)。錶 App code137。
 - **2026-12-09　錶上講電話**（Talk to your AI on the watch — speak, listen, interrupt）：對著錶講、錶的喇叭直接回答、可以插話。錶只當話筒（藍牙串流 16kHz 聲音到手機），手機開 OpenAI 即時語音。實測一通 4 分 23 秒：講完到聽到回答約 2 秒、藍牙沒斷、沒有回音。通話畫面有一隻會亂走的像素寵物，**換一個 json 檔就能放你自己的**。怎麼做、踩過的坑（通行證只能用一次、通話音量每個出口各記一份）、量到的數字：[`docs/watch-call.md`](docs/watch-call.md)。同一版：要按「安裝」時錶會用專屬節奏強震＋響兩聲（`UpdateService.kt`）。這一版只在作者的錶上跑過。
+- **2026-12-10　手機通話不再因為螢幕關掉而斷；手機＋錶引導安裝腳本**：手機 App 0.65 通話中讓螢幕保持亮著（調暗到 8%），掛斷恢復；斷線時畫面會說「通話斷線了」，不再一直寫在聽。新增 `tools/setup_phone_watch.ps1` 和 `watch-app/gradlew`（以前沒附 Gradle wrapper，要自己裝 Gradle）。
 - **2026-12-09　路徑改成英文**（Paths are now English）：`手錶app/` → `watch-app/`、`穿戴橋接/` → `bridge/`、`司機先生專用/` → `chores-helper/`；README 點到的檔也一起改（`watch_brain.py`、`call_phone.py`、`install_watch.sh`、`docs/demo-conversation.md`、`docs/realtime-voice.md`、`docs/bluetooth-update.md`、`chores-helper/stuck-log.md`）。內容沒變，測試改前改後一樣全過，錶與手機 App 從英文路徑編譯過。`bridge/` 底下其他中文檔名之後分批改。
 - **2026-12-09　錶 App code130：陪數卡**（A count-along card on the watch）：電腦送一張卡 `card = "timer:<秒>:<動作>"`，錶上出「▶ 開始」；按下去每 10 秒短震一下、最後 3 秒每秒震、時間到長震兩下，並自動回報「<動作>做完了（錶陪數 N 秒）」；中途收起會回報做到幾秒。作者實際用它陪做橋式，覺得「好像有人陪著一起做」。同版也帶上情境圖：卡片最上面放一張會眨眼、會翻頁的阿寶小圖（運動、上課、關燈、看錶…八種）。程式在 `watch-app/wear/.../Talk.kt` 的 `SayCardActivity`。
 - **2026-12-09　設計筆記（電腦端，這些程式還不在倉庫裡）**（Design notes; the PC-side code for these isn't released yet）：
