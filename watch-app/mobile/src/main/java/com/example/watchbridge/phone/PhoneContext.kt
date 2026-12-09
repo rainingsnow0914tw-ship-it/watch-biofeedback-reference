@@ -285,6 +285,7 @@ object PhoneContext {
         activity = next
         record(ctx, "activity", JSONObject().put("state", next ?: JSONObject.NULL).put("transition", if (enter) "enter" else "exit").put("what", name))
         runCatching { PhoneSpot.onEvent(ctx, "activity") }
+        if (enter && name == "walking" && lastHome == true) WatchLeftBehind.onWalkingAtHome(ctx)   // 12-07 code55：在家開始走路 → 看錶藍牙會不會斷
     }
 
     @Synchronized

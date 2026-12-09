@@ -33,26 +33,26 @@ object DeparturePolicyTest {
 
         // ── departures ──
         case("家→診所 15 分鐘＝一次通勤") {
-            val d = P.departures(trip(5, 16, 20, "192.168.0.X", "192.168.0.X"), PFX)
+            val d = P.departures(trip(5, 16, 20, "192.168.0.43", "192.168.1.83"), PFX)
             check(d.size == 1 && d[0].from == HOME && d[0].to == CLINIC) { d.toString() }
         }
         case("Wi-Fi 斷 1.4 秒又連回同一地 → 不算") {
-            val e = listOf(Ev(at(8, 0, 27), "tick", "192.168.0.X"), Ev(at(8, 0, 28), "away", null), Ev(at(8, 0, 28) + 1400, "home", "192.168.0.X"))
+            val e = listOf(Ev(at(8, 0, 27), "tick", "192.168.1.78"), Ev(at(8, 0, 28), "away", null), Ev(at(8, 0, 28) + 1400, "home", "192.168.1.83"))
             check(P.departures(e, PFX).isEmpty())
         }
         case("出門買東西 67 分鐘回家（A→A）→ 不算") {
-            check(P.departures(trip(5, 19, 3, "192.168.0.X", "192.168.0.X", 67), PFX).isEmpty())
+            check(P.departures(trip(5, 19, 3, "192.168.0.43", "192.168.0.43", 67), PFX).isEmpty())
         }
         case("離開 466 分鐘才到別處 → 不算通勤") {
-            check(P.departures(trip(5, 9, 0, "192.168.0.X", "192.168.0.X", 466), PFX).isEmpty())
+            check(P.departures(trip(5, 9, 0, "192.168.0.43", "192.168.1.83", 466), PFX).isEmpty())
         }
         case("離開時不知道人在哪（沒有前一筆 ip）→ 不算") {
-            check(P.departures(listOf(Ev(at(5, 9, 0), "away", null), Ev(at(5, 9, 15), "home", "192.168.0.X")), PFX).isEmpty())
+            check(P.departures(listOf(Ev(at(5, 9, 0), "away", null), Ev(at(5, 9, 15), "home", "192.168.1.148")), PFX).isEmpty())
         }
 
         // ── learn ──
-        val evs = listOf(1, 2, 3, 4, 5).flatMap { trip(it, 16, 15 + it, "192.168.0.X", "192.168.0.X") } +
-            listOf(1, 2, 3, 4).flatMap { trip(it + 1, 0, 20 + it * 5, "192.168.0.X", "192.168.0.X") }
+        val evs = listOf(1, 2, 3, 4, 5).flatMap { trip(it, 16, 15 + it, "192.168.0.43", "192.168.1.83") } +
+            listOf(1, 2, 3, 4).flatMap { trip(it + 1, 0, 20 + it * 5, "192.168.1.83", "192.168.0.43") }
         val now = at(7, 12, 0)
         val slots = P.learn(P.departures(evs.sortedBy { it.t }, PFX), now, TZ)
         case("學到兩個時段：診所→家（半夜）、家→診所（16 點多）") {
@@ -62,16 +62,16 @@ object DeparturePolicyTest {
             check(toClinic.remindMin == 16 * 60 + 7) { "p25=16:17 再提早 10 分＝16:07，拿到 ${P.hhmm(toClinic.remindMin)}" }
         }
         case("只有 2 天的路線 → 學不到（不瞎猜）") {
-            val two = P.departures(listOf(1, 2).flatMap { trip(it, 9, 0, "192.168.0.X", "192.168.0.X") }, PFX)
+            val two = P.departures(listOf(1, 2).flatMap { trip(it, 9, 0, "192.168.0.43", "192.168.1.83") }, PFX)
             check(P.learn(two, now, TZ).isEmpty())
         }
         case("14 天以前的不算") {
-            val old = P.departures(listOf(1, 2, 3).flatMap { trip(it, 9, 0, "192.168.0.X", "192.168.0.X") }, PFX)
+            val old = P.departures(listOf(1, 2, 3).flatMap { trip(it, 9, 0, "192.168.0.43", "192.168.1.83") }, PFX)
             check(P.learn(old, at(20, 12, 0), TZ).isEmpty())
         }
         case("跨午夜一群：23:55、00:05、00:10 合成一個時段") {
-            val e = trip(1, 23, 55, "192.168.0.X", "192.168.0.X") + trip(3, 0, 5, "192.168.0.X", "192.168.0.X") +
-                trip(4, 0, 10, "192.168.0.X", "192.168.0.X")
+            val e = trip(1, 23, 55, "192.168.1.83", "192.168.0.43") + trip(3, 0, 5, "192.168.1.83", "192.168.0.43") +
+                trip(4, 0, 10, "192.168.1.83", "192.168.0.43")
             val s = P.learn(P.departures(e.sortedBy { it.t }, PFX), now, TZ)
             check(s.size == 1 && s[0].days == 3) { s.toString() }
             check(s[0].remindMin == 23 * 60 + 45) { P.hhmm(s[0].remindMin) }

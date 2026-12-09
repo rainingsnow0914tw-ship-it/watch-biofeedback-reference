@@ -24,6 +24,35 @@ object WatchLeftBehind {
     /** 離開已知 Wi-Fi 後先等多久再查（11-08：Wi-Fi 抖一下不能算出門）。 */
     private const val CONFIRM_MS = 120_000L
 
+    /** 12-07 code55：兩條路（走路、離開 Wi-Fi）共用，30 分鐘內只響一次。 */
+    @Volatile private var lastAlarmAt = 0L
+    @Volatile private var walkWatching = false
+    private const val WALK_WATCH_MS = 5 * 60_000L
+    private const val WALK_POLL_MS = 15_000L
+    private const val WALK_GONE_POLLS = 3          // 連續 3 次（約 30 秒）都沒連上才算斷
+
+    
+    fun onWalkingAtHome(ctx: Context) {
+        if (walkWatching || System.currentTimeMillis() - lastAlarmAt < 30 * 60_000L) return
+        walkWatching = true
+        val app = ctx.applicationContext
+        thread(isDaemon = true, name = "watch-left-behind-walk") {
+            try {
+                val end = System.currentTimeMillis() + WALK_WATCH_MS
+                var gone = 0
+                while (System.currentTimeMillis() < end) {
+                    val c = runCatching { Tasks.await(Wearable.getNodeClient(app).connectedNodes, 3, TimeUnit.SECONDS).isNotEmpty() }.getOrDefault(false)
+                    gone = if (c) 0 else gone + 1
+                    if (gone >= WALK_GONE_POLLS) { decide(app, false, false, "走路"); return@thread }
+                    Thread.sleep(WALK_POLL_MS)
+                }
+                Log.i(TAG, "出門沒帶錶（走路）：5 分鐘內藍牙都還在，安靜結束")
+            } catch (e: Exception) {
+                Log.w(TAG, "出門沒帶錶（走路）：檢查失敗", e)
+            } finally { walkWatching = false }
+        }
+    }
+
     fun onLeftKnownPlace(ctx: Context) {
         val app = ctx.applicationContext
         thread(isDaemon = true, name = "watch-left-behind") {
@@ -46,20 +75,24 @@ object WatchLeftBehind {
             if (i < 2) Thread.sleep(10_000)
         }
         if (!PhoneContext.awayNow()) { Log.i(TAG, "出門沒帶錶：查的時候已經回到已知 Wi-Fi，不提醒"); return }
+        decide(ctx, connected, true, "離開Wi-Fi")
+    }
+
+    private fun decide(ctx: Context, connected: Boolean, leftWifi: Boolean, via: String) {
+        if (System.currentTimeMillis() - lastAlarmAt < 30 * 60_000L) { Log.i(TAG, "出門沒帶錶（$via）：30 分鐘內響過了"); return }
         val last = lastWatchRecord(ctx)
         val ageMin = last?.optLong("_age_ms")?.let { it / 60_000 } ?: -1L
         val charging = last?.optBoolean("charging") == true
         val offBody = last?.optString("on_body") == "off"
-        val fresh = last != null && ageMin in 0..30
-        Log.i(TAG, "出門沒帶錶檢查：藍牙連著=$connected 最後一筆 ${ageMin} 分前 charging=$charging off=$offBody")
-
-        val reason = when {
-            fresh && charging -> "錶最後一筆（${ageMin} 分鐘前）還在充電"
-            fresh && offBody -> "錶最後一筆（${ageMin} 分鐘前）是脫下來的"
-            !connected -> "錶跟手機的藍牙沒連上"
-            else -> null
-        } ?: return
-        PhoneContext.record(ctx, "watch_left", JSONObject().put("reason", reason).put("bt", connected))
+        Log.i(TAG, "出門沒帶錶檢查（$via）：藍牙連著=$connected 最後一筆 ${ageMin} 分前 charging=$charging off=$offBody")
+        // 12-07：改成 LeftBehindPolicy（藍牙斷了還要看錶最後的樣子；戴著＝家人帶走手機，不響）
+        val reason = LeftBehindPolicy.reason(connected, if (last == null) -1L else ageMin, charging, offBody, leftWifi)
+        if (reason == null) {
+            PhoneContext.record(ctx, "watch_left_quiet", JSONObject().put("via", via).put("bt", connected).put("age_min", ageMin))
+            return
+        }
+        lastAlarmAt = System.currentTimeMillis()
+        PhoneContext.record(ctx, "watch_left", JSONObject().put("reason", reason).put("bt", connected).put("via", via))
         notify(ctx, "⌚ 錶好像沒帶出門", "$reason。還來得及回去拿嗎？")
     }
 

@@ -81,14 +81,6 @@ class HomeActivity : Activity() {
     }
 
     inner class Bridge {
-        // Voice call: the screen times out after a few minutes -> Activity pauses -> WebView stops -> mic and call drop.
-        // Keep the screen on (dimmed to save battery) while a call is live; restore when it ends.
-        @JavascriptInterface fun awake(on: Boolean) = runOnUiThread {
-            val lp = window.attributes
-            if (on) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.08f }
-            else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
-            window.attributes = lp
-        }
         @JavascriptInterface fun ready() = runOnUiThread { web.requestApplyInsets() }
         /** 12-05 觸感互動：摸、搔、按住時震一下。pattern＝「震,停,震…」毫秒，最多 2 秒。 */
         @JavascriptInterface fun buzz(pattern: String): Boolean = runCatching {
@@ -111,6 +103,14 @@ class HomeActivity : Activity() {
         @JavascriptInterface fun home(): String = HomeData.read(applicationContext).toString()
         /** 12-06 即時語音：電腦送來的通行證（有效兩小時，裡面帶著阿寶的記憶）、聊完的逐字稿、跟 OpenAI 交換連線資料。 */
         @JavascriptInterface fun rt(): String = Voice.pass(applicationContext)
+        
+        //   通話中讓螢幕保持亮著、亮度調暗省電；掛斷就恢復。
+        @JavascriptInterface fun awake(on: Boolean) = runOnUiThread {
+            val lp = window.attributes
+            if (on) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.08f }
+            else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            window.attributes = lp
+        }
         @JavascriptInterface fun rtLog(line: String): Boolean = Voice.log(applicationContext, line)
         @JavascriptInterface fun rtSdp(offer: String, key: String, model: String): String = Voice.sdp(applicationContext, offer, key, model)
         /** 12-06 查東西：背景做完再叫網頁的 rtToolDone(id, 結果)，聊天不會卡住。 */

@@ -343,7 +343,7 @@ class BridgeServer : Service() {
                 val speak = payload.optBoolean("speak", true)
                 
                 // 11-06 code23：wake＝睡眠部叫床，錶略過勿擾／安靜模式一定唸＋強震
-                val wire = Relay.wireFor(text, speak, payload.optString("buzz", ""), payload.optBoolean("ask", false), payload.optBoolean("wake", false))
+                val wire = Relay.wireFor(text, speak, payload.optString("buzz", ""), payload.optBoolean("ask", false), payload.optBoolean("wake", false), payload.optString("scene", ""), payload.optString("card", ""))   // 12-07 情境圖
                 var sent = 0
                 for (node in nodes) {
                     runCatching {

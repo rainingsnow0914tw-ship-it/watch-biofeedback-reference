@@ -1114,11 +1114,21 @@ class SayCardActivity : Activity() {
                     typeface = android.graphics.Typeface.DEFAULT_BOLD; visibility = android.view.View.GONE
                 }
                 addView(big)
+                
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                postDelayed({ if (timerRun == null) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }, 90_000)
+                
+                val cheers = listOf("屁股抬高高～我在數 🍑", "腰穩穩的，很好", "呼吸別憋住喔", "貓阿寶在旁邊看妳 🐾", "撐住，妳超棒", "肚子收一下下", "快到了快到了", "這一下最漂亮")
+                val cheer = TextView(this@SayCardActivity).apply {
+                    textSize = 15f; setTextColor(Color.WHITE); gravity = android.view.Gravity.CENTER; visibility = android.view.View.GONE
+                }
+                addView(cheer)
                 addView(pill("▶ 開始（${total} 秒）", accentC, Color.BLACK, 18f).apply {
                     val btn = this
                     setOnClickListener {
                         if (timerRun != null) return@setOnClickListener
                         btn.visibility = android.view.View.GONE; big.visibility = android.view.View.VISIBLE
+                        cheer.visibility = android.view.View.VISIBLE; cheer.text = cheers[0]
                         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         btn.removeCallbacks(autoClose)   // 同一個視窗共用一個 handler：數的時候不被 10 分鐘保險收掉
                         val vib = getSystemService(Vibrator::class.java)
@@ -1142,6 +1152,10 @@ class SayCardActivity : Activity() {
                                 lastSec = gone
                                 big.text = "$left"
                                 if (gone > 0 && (gone % 10 == 0 || left <= 3)) buzz(if (left <= 3) 60 else 90)
+                                if (gone > 0 && gone % 10 == 0) cheer.text = cheers[(gone / 10) % cheers.size]
+                                if (total >= 40 && gone == total / 2) Speaker.speak(applicationContext, "一半了，好棒")
+                                if (total >= 30 && left == 10) Speaker.speak(applicationContext, "最後十秒")
+                                if (left in 1..3) cheer.text = "$left…"
                             }
                             big.postDelayed(this, 200)
                         } }

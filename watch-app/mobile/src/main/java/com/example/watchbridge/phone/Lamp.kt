@@ -96,7 +96,7 @@ object Lamp {
             remember(ctx, st.keys)
             val anyOn = st.values.any { it.optBoolean("state") }
             val set = if (anyOn) """{"method":"setPilot","params":{"state":false}}"""
-                      else """{"method":"setPilot","params":{"state":true,"dimming":100}}"""
+                      else """{"method":"setPilot","params":{"state":true,"dimming":100,"temp":5000}}"""   
             val ips = (st.keys + mine).distinct()                 // 沒回話的也照樣下指令（它們可能只是沒來得及回）
             val done = HashSet<String>()
             for (round in 0 until 3) {                            // UDP 會掉包：沒回 success 的再送，最多三輪

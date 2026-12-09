@@ -189,7 +189,7 @@ object Relay {
             val speak = it.optBoolean("speak", true)
             val buzz = it.optString("buzz", ""); val ask = it.optBoolean("ask", false); val wake = it.optBoolean("wake", false)
             val kind = it.optString("kind", "")
-            val r = if (watchGone) Sent(0, false) else sendToWatchDetailed(ctx, text, speak, buzz, ask, wake)
+            val r = if (watchGone) Sent(0, false) else sendToWatchDetailed(ctx, text, speak, buzz, ask, wake, it.optString("scene", ""), it.optString("card", ""))
             if (r.n == 0) watchGone = true
             val ageMs = serverNow - it.optLong("t_relay", serverNow)
             if (DeliverPolicy.phoneFallback(r.n, kind, id in shownOnPhone, wake, r.main)) {
@@ -243,10 +243,14 @@ object Relay {
     /** 跟 BridgeServer 的 POST /say 同一條線：speak=true 送純文字（舊版錶相容），false 才送 JSON。回送到幾個節點。 */
     /** speak=true 且沒有附加欄位才送純文字（舊版錶相容）；否則送 JSON。 */
     /** 11-06 code23：多 wake（睡眠部叫床 → 錶略過勿擾一定唸）。以前這裡把它丟掉了。 */
-    fun wireFor(text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false): String =
-        if (!RemoteCommandPolicy.sayNeedsJson(speak, buzz, ask, wake)) text
+    /** 12-07 code56：多 scene（情境圖名字，錶 code121 在卡片上放對應的阿寶）。有 scene 就一定走 JSON。 */
+    
+    
+    fun wireFor(text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false, scene: String = "", card: String = ""): String =
+        if (!RemoteCommandPolicy.sayNeedsJson(speak, buzz, ask, wake) && scene.isBlank() && card.isBlank()) text
         else JSONObject().put("text", text).put("speak", speak).apply {
-            if (buzz.isNotBlank()) put("buzz", buzz); if (ask) put("ask", true); if (wake) put("wake", true)
+            if (buzz.isNotBlank()) put("buzz", buzz); if (ask) put("ask", true); if (wake) put("wake", true); if (scene.isNotBlank()) put("scene", scene)
+            if (card.isNotBlank()) put("card", card.take(24))
         }.toString()
 
     /** n＝送到幾支錶；main＝主錶（名字有 Ultra）有沒有收到。 */
@@ -255,8 +259,8 @@ object Relay {
     fun sendToWatch(ctx: Context, text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false): Int =
         sendToWatchDetailed(ctx, text, speak, buzz, ask, wake).n
 
-    fun sendToWatchDetailed(ctx: Context, text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false): Sent {
-        val wire = wireFor(text, speak, buzz, ask, wake)
+    fun sendToWatchDetailed(ctx: Context, text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false, scene: String = "", card: String = ""): Sent {
+        val wire = wireFor(text, speak, buzz, ask, wake, scene, card)
         // code35（澄體檢 F01 後半）：await 以前沒有時限，底層卡住會把整條輪詢（連同送身體資料）一起卡死。
         val nodes = runCatching {
             com.google.android.gms.tasks.Tasks.await(

@@ -16,11 +16,28 @@ object Voice {
 
     fun pass(ctx: Context): String = runCatching { File(ctx.filesDir, PASS).readText() }.getOrDefault("")
 
-    @Synchronized
+    /** 12-10 code65（要「同一份記憶」：講電話講的，文字那邊要馬上知道）：每一輪當下就送到中轉站 /rt/turn，
+     *  中轉站的翻記憶、雲端腦立刻看得到，家裡電腦照原本拉 cloud_log 的路寫成「回話」。
+     *  送不出去（沒設中轉站、沒網路）才存在手機，等電腦十分鐘同步那班車帶回去——兩條路只走一條，不會記兩次。 */
     fun log(ctx: Context, line: String): Boolean = runCatching {
         val o = JSONObject(line)   // 確定是一筆 JSON 才收
-        File(ctx.filesDir, LOG).appendText(o.toString() + "\n")
+        Thread { if (!postTurn(ctx, o)) keep(ctx, o) }.start()
     }.isSuccess
+
+    @Synchronized
+    private fun keep(ctx: Context, o: JSONObject) { runCatching { File(ctx.filesDir, LOG).appendText(o.toString() + "\n") } }
+
+    private fun postTurn(ctx: Context, o: JSONObject): Boolean = runCatching {
+        if (!Relay.configured(ctx)) return false
+        val c = (URL(Relay.url(ctx) + "/rt/turn").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = 8_000; readTimeout = 10_000
+            setRequestProperty("Authorization", "Bearer ${Relay.token(ctx)}")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        val body = JSONObject().put("her", o.optString("her")).put("abao", o.optString("abao")).put("src", o.optString("via", "phone"))
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        c.responseCode in 200..299
+    }.getOrDefault(false)
 
     /** 電腦同步時拿走全部逐字稿（拿走就清掉，避免重複記）。 */
     @Synchronized
@@ -33,7 +50,7 @@ object Voice {
         return out
     }
 
-    /** WebRTC 握手。12-06 實測：手機 App 如果不走 VPN（例如為了控區網裡的燈被排除），所在地區 OpenAI 不服務時會 403 unsupported_country。
+    /** WebRTC 握手。實測：手機 App 如果被排除在 VPN 之外（例如為了控制區網裡的裝置），所在地區 OpenAI 不服務時直接打會 403 unsupported_country。
      *  所以有中轉站（Cloud Run，台灣）就請它代轉握手；聲音本身不經過中轉站。沒設定中轉站才直接打。 */
     fun sdp(ctx: Context, offer: String, key: String, model: String): String =
         if (Relay.configured(ctx)) viaRelay(ctx, offer, key) else direct(offer, key, model)

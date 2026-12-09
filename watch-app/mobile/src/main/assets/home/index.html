@@ -205,13 +205,13 @@ async function vstart(){
   try{
     var pc=new RTCPeerConnection();V.pc=pc;
     pc.ontrack=function(e){$("vca").srcObject=e.streams[0]};
-    pc.onconnectionstatechange=function(){var s=pc.connectionState;if(V.pc===pc&&(s==="failed"||s==="disconnected"||s==="closed"))vend("通話斷線了 📵 再按一次「聊」就能接回來")};   /* if the call drops, say so instead of still showing "listening" */
+    pc.onconnectionstatechange=function(){var s=pc.connectionState;if(V.pc===pc&&(s==="failed"||s==="disconnected"||s==="closed"))vend("通話斷線了 📵 再按一次「聊」就能接回來")};   /* 12-07：以前斷了畫面還寫「在聽妳說」 */
     V.mic=await navigator.mediaDevices.getUserMedia({audio:true});pc.addTrack(V.mic.getTracks()[0]);
     var dc=pc.createDataChannel("oai-events");V.dc=dc;dc.onmessage=vmsg;
     var o=await pc.createOffer();await pc.setLocalDescription(o);
     var ans=A.rtSdp(o.sdp,p.value,"");if(/^ERR/.test(ans))throw new Error(ans);
     await pc.setRemoteDescription({type:"answer",sdp:ans});
-    try{A&&A.awake&&A.awake(true)}catch(e){}   /* keep the screen on (dimmed) during a call: when the screen times out the Activity pauses, the WebView stops, and the mic and call drop */
+    try{A&&A.awake&&A.awake(true)}catch(e){}   /* 12-07：通話中螢幕不關（暗暗亮著），不然 10 分鐘螢幕保護一來就斷 */
     V.t0=Date.now();var mx=(p.max_min||20)*6e4;
     V.tm=setInterval(function(){var s=Math.floor((Date.now()-V.t0)/1000);$("vct").textContent=Math.floor(s/60)+":"+("0"+s%60).slice(-2);
       if(Date.now()-V.t0>mx)vend("聊了 "+(p.max_min||20)+" 分鐘，先休息一下 💜")},1000);
@@ -246,8 +246,15 @@ function today(){ if(!A) return; var b=parse(A.body(),{});
   if(b.hr&&b.hr.last){$("hr").textContent=Math.round(b.hr.last);$("hr2").textContent=ago(b.hr.age_min)+(b.hr.min?"，最近 "+Math.round(b.hr.min)+"～"+Math.round(b.hr.max):"")}
   if(b.batt!=null&&b.batt>=0) $("batt").textContent=b.batt+"%";
   $("worn").textContent=b.charging===true?"充電中":b.on_body===true?"戴著":b.on_body===false?"沒戴":"";
-  var h=parse(A.home(),{});week(h.week);left(h);
+  var h=parse(A.home(),{});week(h.week);left(h);sheet(h.sheet);
   if(b.skin&&b.skin.last) $("skin").textContent=b.skin.last+"°"}
+/* 12-06 慢性病日記：今天的吃藥、症狀、收支（電腦每十分鐘送來），一鍵複製貼進三星筆記 */
+function sheet(s){var c=$("sheet");if(!s){if(c)c.hidden=true;return}
+  if(!c){c=document.createElement("div");c.className="card";c.id="sheet";$("p-day").appendChild(c)}
+  c.hidden=false;c.textContent="";var pre=el("pre","",s);pre.style.cssText="white-space:pre-wrap;font:inherit;margin:0 0 10px";c.appendChild(pre);
+  var bt=el("button","",  "複製");bt.type="button";bt.style.cssText="border:0;border-radius:14px;padding:8px 18px;background:var(--mine);color:var(--on);font:inherit";
+  bt.onclick=function(){var ta=document.createElement("textarea");ta.value=s;document.body.appendChild(ta);ta.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}ta.remove();bt.textContent=ok?"複製好了 ✅":"長按上面的字複製";setTimeout(function(){bt.textContent="複製"},2500)};
+  c.appendChild(bt)}
 function el(g,c,x){var e=document.createElement(g);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e}
 /* 這週解讀 */
 function week(w){var b=$("week");b.textContent="";if(!w||!w.cards)return;
