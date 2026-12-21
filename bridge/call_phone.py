@@ -68,6 +68,20 @@ def _is_our_phone(host: str, token: str) -> bool:
         return False
 
 
+def _rejects_us(host: str, token: str) -> bool:
+    """這個位址的 8788 明確說「鑰匙不對」（401／403）→ True。連不上、逾時、其他錯都回 False（那是手機忙或不在，不是認錯門）。"""
+    try:
+        req = urllib.request.Request(f"http://{host}:{PORT}/said?since={int(_time.time() * 1000)}",
+                                     headers={"Authorization": f"Bearer {token}"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=3.0):
+            return False
+    except urllib.error.HTTPError as e:
+        return e.code in (401, 403)
+    except Exception:
+        return False
+
+
 def _book() -> dict:
     try:
         return json.loads(_ADDR_BOOK.read_text(encoding="utf-8"))
@@ -91,13 +105,25 @@ def resolve_host(config_host: str, token: str) -> str:
     if not config_host.startswith("192.168."):
         return config_host
     mine = _my_prefixes()
-    if not mine or any(config_host.startswith(p) for p in mine):
-        return config_host   # 電腦跟設定檔同網段（在家）→ 照舊
-    prefix = mine[0]
+    if not mine:
+        return config_host
+    same = next((p for p in mine if config_host.startswith(p)), None)
+    prefix = same or mine[0]
     if _RESOLVED["prefix"] == prefix and now - _RESOLVED["t"] < 60:
         return _RESOLVED["host"]
+    if same:
+        # 電腦跟設定檔同網段（在家）。以前這裡直接回設定檔的位址；要是那個位址其實是別台裝置
+        #   （同一個網路上另一支也裝了橋接 App 的手機，8788 開著、鑰匙不同），每句都會 401。
+        #   現在：有人應門、卻明確不認我們的鑰匙 → 不是我們的手機，往下用位址簿／掃網段找（都驗鑰匙）。
+        #   沒人應門（手機出門、Wi-Fi 晃一下）或只是回得慢 → 照舊回設定檔位址，不為此掃網段。
+        if not _port_open(config_host) or not _rejects_us(config_host, token):
+            _RESOLVED.update(t=now, prefix=prefix, host=config_host)
+            return config_host
+        print(f"[{_time.strftime('%H:%M:%S')}] ⚠ 設定檔寫的 {config_host} 有人應門但不認我們的鑰匙（不是這支手機），改找真的那台", file=sys.stderr)
     book = _book()
     cand = book.get(prefix)
+    if cand == config_host and same:
+        cand = None
     if cand and _port_open(cand) and _is_our_phone(cand, token):
         _RESOLVED.update(t=now, prefix=prefix, host=cand)
         return cand

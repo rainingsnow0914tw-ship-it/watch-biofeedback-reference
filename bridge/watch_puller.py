@@ -130,9 +130,15 @@ def _get(ip: str, path: str, timeout: float = 30.0) -> bytes:
 
 def find_phone() -> str | None:
     """找手機。順序：上次成功的 IP → 掃同網段。"""
+    # 找手機一定要驗鑰匙，不能只問「8788 有沒有開」。
+    #   同一個網路上要是有第二支手機也裝了這個橋接 App（家人各用一支、各自的鑰匙不同），
+    #   只看連接埠會把別人的手機當成自己的：位址一寫進設定檔，之後每次「它還活著」就不再找，
+    #   每個請求都回 401，資料靜靜地斷掉，而程式不會報錯。
+    #   規則：帶我們的鑰匙敲 /said 回得出 JSON，才算我們的手機。
+    last = None
     if CONFIG.exists():
         last = json.loads(CONFIG.read_text(encoding="utf-8")).get("ip")
-        if last and _alive(last):
+        if last and _ours(last):
             return last
 
 
@@ -147,7 +153,9 @@ def find_phone() -> str | None:
     for prefix in _local_prefixes():
         for i in range(1, 255):
             ip = f"{prefix}.{i}"
-            if _alive(ip, 0.35):
+            if _ours(ip, 0.35):
+                if last and ip != last:
+                    print(f"    手機位址換了：{last} → {ip}（帶鑰匙驗過才記）")
                 ROOT.mkdir(parents=True, exist_ok=True)
 
                 #   原本寫的是 json.dumps({"ip": ip}) —— 整份覆蓋，
@@ -183,6 +191,17 @@ def _local_prefixes() -> list[str]:
         if p not in seen:
             seen.add(p); ordered.append(p)
     return ordered
+
+
+def _ours(ip: str, timeout: float = 2.0) -> bool:
+    """是不是我們的手機：8788 開著，而且帶我們的鑰匙敲 /said 回得出 JSON。別台裝置的 8788 會回 401 → 不算。"""
+    if not ip or not _alive(ip, timeout):
+        return False
+    try:
+        import time as _t
+        return isinstance(json.loads(_get(ip, f"/said?since={int(_t.time() * 1000)}", timeout=4.0).decode("utf-8")), dict)
+    except Exception:
+        return False
 
 
 def _alive(ip: str, timeout: float = 2.0) -> bool:
