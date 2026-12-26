@@ -7,7 +7,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-
+/**
+ * 💬 即時語音。最要顧的是記憶只有一份，所以有四條規矩：
+ *   ① 一個大腦說了算：通行證（ephemeral key）由家裡電腦用同一份記憶包做，手機只拿來用；
+ *   ② 即時語音不自己寫記憶：聊完的逐字稿存這裡，由電腦帶回去，存進同一本紀錄；
+ *   ③ 要查東西就問中轉站（見 tool）；
+ *   ④ 要動手就交回去：收到「交給家裡做」的工具呼叫 → 走原本打字那條路，該問的允許一樣會問。
+ * OpenAI 的金鑰從不放進手機：手機只有很快就失效的通行證。
+ */
 object Voice {
     private const val PASS = "即時語音.json"
     private const val LOG = "即時語音紀錄.jsonl"
@@ -16,9 +23,8 @@ object Voice {
 
     fun pass(ctx: Context): String = runCatching { File(ctx.filesDir, PASS).readText() }.getOrDefault("")
 
-    /** 12-10 code65（要「同一份記憶」：講電話講的，文字那邊要馬上知道）：每一輪當下就送到中轉站 /rt/turn，
-     *  中轉站的翻記憶、雲端腦立刻看得到，家裡電腦照原本拉 cloud_log 的路寫成「回話」。
-     *  送不出去（沒設中轉站、沒網路）才存在手機，等電腦十分鐘同步那班車帶回去——兩條路只走一條，不會記兩次。 */
+    /** 聊完一輪就記一筆，當下就送到中轉站 /rt/turn：講電話講的事，文字那邊要馬上知道，才是「同一份記憶」。
+     *  送不出去（沒設中轉站、沒網路）才存在手機，等電腦同步首頁那班車帶回去 —— 兩條路只走一條，不會記兩次。 */
     fun log(ctx: Context, line: String): Boolean = runCatching {
         val o = JSONObject(line)   // 確定是一筆 JSON 才收
         Thread { if (!postTurn(ctx, o)) keep(ctx, o) }.start()
@@ -50,12 +56,12 @@ object Voice {
         return out
     }
 
-    /** WebRTC 握手。實測：手機 App 如果被排除在 VPN 之外（例如為了控制區網裡的裝置），所在地區 OpenAI 不服務時直接打會 403 unsupported_country。
-     *  所以有中轉站（Cloud Run，台灣）就請它代轉握手；聲音本身不經過中轉站。沒設定中轉站才直接打。 */
+    /** WebRTC 握手。有設中轉站就請它代轉握手（聲音本身不經過中轉站）；沒設定中轉站才直接打。
+     *  直接打回 403 的話，先確認這支手機的網路連得到 OpenAI。 */
     fun sdp(ctx: Context, offer: String, key: String, model: String): String =
         if (Relay.configured(ctx)) viaRelay(ctx, offer, key) else direct(offer, key, model)
 
-    /** 12-06 查東西（看天氣／身體／在哪、翻記憶、上網查）：都由中轉站做，這裡只轉送。慢（上網查要十幾秒），所以呼叫的人放背景執行緒。 */
+    /** 查東西（看天氣／身體／在哪、翻記憶、上網查）：都由中轉站做，這裡只轉送。慢（上網查要十幾秒），所以呼叫的人放背景執行緒。 */
     fun tool(ctx: Context, name: String, args: String): String = runCatching {
         if (!Relay.configured(ctx)) return "中轉站沒設定，查不到。"
         val c = (URL(Relay.url(ctx) + "/rt/tool").openConnection() as HttpURLConnection).apply {

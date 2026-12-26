@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""而手滑之後最糟的不是更新本身，是**我們分不出什麼東西被更新弄壞了**。
+r"""更新前存證 —— 手錶系統更新之前，把「現在是好的」變成可以比對的證據。
 
+為什麼要有這支：
+    更新鎖擋得住自動更新，擋不住有人按下「更新」。
+    而系統更新之後最糟的，不是更新本身，是**分不出什麼東西被它弄壞了**：
+    很多東西壞掉的時候沒有錯誤訊息，只能拿更新前的樣子來比。
+    等更新完才回頭找證據就太晚了，所以要事前存。
 
+存哪五樣（每一樣都對應一個「更新可能弄壞」的東西）：
 ```
 ① 全部設定快照        → 更新後逐項 diff，看它偷偷改了什麼
 ② APK + versionCode  → 我們的 app 被移除或降版時，直接裝回去
 ③ 關鍵權限與狀態      → 開發者模式／三星 SDK／通知監聽／按鍵手勢
+④ 手錶上的原始資料    → 更新會重開機，還沒送出去的可能會掉
 ⑤ 復原指令清單        → 更新後要重下的那幾條（通知監聽一定會掉）
 ```
 
@@ -21,7 +28,6 @@ r"""而手滑之後最糟的不是更新本身，是**我們分不出什麼東�
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
@@ -29,8 +35,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import 裝置
+import utf8_output
+
 HERE = Path(__file__).resolve().parent
-ADB = "C:/Users/<you>/AppData/Local/Android/Sdk/platform-tools/adb.exe"
+ADB = 裝置.ADB
 BASE = HERE.parent / "生理資料" / "更新前存證"
 APK = HERE.parent / "watch-app" / "wear" / "build" / "outputs" / "apk" / "debug" / "wear-debug.apk"
 PKG = "com.example.watchbridge"
@@ -53,34 +62,15 @@ CHECKS = {
 }
 
 
-def _序號(line: str) -> str:
-    """從 `adb devices -l` 的一行取序號。
-
-    ⚠ **不可以用 `line.split()[0]`** —— mDNS 的序號含空格：
-      切錯之後每一條 adb 指令都會失敗，而且是**安靜地**失敗 ——"""
-    for state in (" device ", " offline ", " unauthorized ", " authorizing "):
-        if state in line:
-            return line.split(state)[0].strip()
-    return line.split()[0]
-
 def sh(w: str, cmd: str) -> str:
-    r = subprocess.run([ADB, "-s", w, "shell", cmd], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
-    return (r.stdout or "").replace("\r", "").strip()
-
-
-def watch() -> str | None:
-    r = subprocess.run([ADB, "devices", "-l"], capture_output=True, text=True, creationflags=_NO_WINDOW)
-    for line in r.stdout.splitlines()[1:]:
-        if any(k in line for k in ("model:SM_R", "model:SM-R", "model:SM_L", "model:SM-L")):
-            return _序號(line)   # ⚠ 不可以用 split()[0]：mDNS 序號含空格
-    return None
+    """跑一條檢查。grep 沒找到也算「失敗」，所以這裡容許失敗、當成空的。"""
+    return 裝置.sh(w, cmd, 容許失敗=True).strip()
 
 
 def snap_settings(w: str) -> dict:
     out = {}
     for ns in ("global", "system", "secure"):
-        for line in sh(w, f"settings list {ns}").splitlines():
+        for line in 裝置.sh(w, f"settings list {ns}").splitlines():      # 讀失敗會丟例外：空的快照不能當證據
             if "=" in line:
                 k, v = line.split("=", 1)
                 if k.strip() == "Phenotype_flags":
@@ -90,14 +80,11 @@ def snap_settings(w: str) -> dict:
 
 
 def main() -> None:
+    utf8_output.on()
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    w = watch()
-    if not w:
-        print("找不到手錶（無線偵錯要開著）")
-        raise SystemExit(1)
+        w = 裝置.找("watch")
+    except 裝置.裝置不見了 as e:
+        sys.exit(str(e))
 
     compare = "--比對" in sys.argv
     if compare:
@@ -152,7 +139,7 @@ def main() -> None:
 
     # ── ② APK 備份 ────────────────────────────────────────
     # ⚠ 從**手錶上那份**撈，不是從 build 資料夾複製 ——
-
+    #   build 資料夾裡那份可能比裝在錶上的新，那就不是「現在是好的」那一份。
     p = sh(w, f"pm path {PKG}").replace("package:", "").strip()
     if p:
         subprocess.run([ADB, "-s", w, "pull", p, str(d / "wear-裝在錶上的.apk")],
@@ -164,7 +151,7 @@ def main() -> None:
         shutil.copy2(APK, d / "wear-build資料夾.apk")
 
     # ── ④ 手錶上的原始資料全部拉回來 ──────────────────────
-
+    #   更新會重開機，有一次掉了 20 分鐘的資料。
     ls = sh(w, "run-as com.example.watchbridge ls files/生理資料")
     days = [x for x in ls.split() if x.endswith(".jsonl")]
     raw = d / "手錶原始資料"
@@ -179,7 +166,8 @@ def main() -> None:
             (raw / f).write_bytes(r.stdout.replace(b"\r\n", b"\n"))
             ok += 1
     tot = sum(x.stat().st_size for x in raw.glob("*.jsonl")) / 1024 / 1024
-    print(f"④ 原始資料　{ok}/{len(days)} 天，共 {tot:.1f} MB")
+    print(f"④ 原始資料　{ok}/{len(days)} 天，共 {tot:.1f} MB" if days else
+          "④ 原始資料　⚠ 一天都沒讀到 —— 是「讀不到」，不是「錶上沒有」（run-as 只有除錯版的 app 能用）")
 
     # ── ⑤ 復原清單 ────────────────────────────────────────
     (d / "更新後要做這些.md").write_text(f"""# 更新之後要做這些
@@ -194,11 +182,11 @@ def main() -> None:
 ```bash
 python 更新前存證.py --比對
 ```
-它會逐項告訴妳什麼變了。**「看起來還好」不算驗證。**
+它會逐項列出什麼變了。**「看起來還好」不算驗證。**
 
 ---
 
-## 第二步：一定要重下的（08-17 實測過會掉）
+## 第二步：一定要重下的（實測過會掉）
 
 ### 通知監聽（掉了 FallWatcher 就聾了，而且畫面上看不出來）
 ```bash
@@ -211,10 +199,11 @@ adb shell cmd notification allow_listener {PKG}/{PKG}.FallWatcher
 
 ---
 
-## 第三步：要親眼確認的（我遠端驗不到）
+## 第三步：要親眼確認的（從電腦驗不到）
 
 ### 三星 SDK 開發者模式 —— **最致命的一個**
-Samsung Health（手錶上）→ 設定 → 關於 → 連點版本
+重開的方法照三星官方說明（三星要求不要把步驟轉貼給 App 的使用者，所以這裡只放連結）：
+https://developer.samsung.com/health/sensor/guide/developer-mode.html
 
 ⚠ 它被清掉的症狀：**心率、動作量、app、通知全部正常，只有皮膚溫度跟 IBI 悄悄消失。**
 驗法：
@@ -223,9 +212,9 @@ python -c "print(open(r'...\\生理資料\\手錶橋接\\<今天>.jsonl',encodin
 ```
 更新後那個數字如果變 0，就是被清掉了。
 
-### 安全與緊急狀況（每一頁都要拍照，我讀不到 app 私有儲存區）
+### 安全與緊急狀況（每一頁都要拍照，adb 讀不到這個 app 的私有儲存區）
 - 跌倒偵測 開／關
-- 需要滑動以撥號 —— **一定要開**（關掉會倒數十秒自動撥 119）
+- 需要滑動以撥號 —— **一定要開**（關掉會倒數十秒自動撥緊急電話）
 - SOS 收件人
 
 ---
@@ -242,7 +231,7 @@ adb install -r "{d / 'wear-裝在錶上的.apk'}"
 ## 第五步：資料
 
 存證時已經把 {ok} 天、{tot:.1f} MB 拉回 `{raw}`。
-更新造成的重開機大概會掉 15~20 分鐘（08-18 實測 20 分鐘），**那段補不回來。**
+更新造成的重開機大概會掉 15~20 分鐘（有一次實測 20 分鐘），**那段補不回來。**
 
 ---
 
@@ -256,7 +245,7 @@ ota_disable_automatic_update  = {checks.get('更新鎖2','?')}
 要開回來：`sh 更新鎖還原.sh`
 """, encoding="utf-8")
     print(f"⑤ 復原清單　{d / '更新後要做這些.md'}")
-    print(f"\n★ 存好了。手滑按到也不怕 —— 更新後跑 `python 更新前存證.py --比對`")
+    print(f"\n★ 存好了。更新之後跑 `python 更新前存證.py --比對`")
 
 
 if __name__ == "__main__":

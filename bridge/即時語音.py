@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Realtime voice (companion chat) — the home-computer half. Reference version.
-即時語音（陪伴聊天）的家裡這一半：做「臨時通行證」、收逐字稿。
+Realtime voice — the home-computer half. Reference version.
+即時語音的家裡這一半：做「臨時通行證」、收逐字稿。
 
 Rules this follows (see docs/realtime-voice.md):
   1. One brain, one memory: the realtime model only gets a read-only copy of the SAME memory pack your
@@ -12,7 +12,7 @@ Rules this follows (see docs/realtime-voice.md):
   3. The real OpenAI key never leaves this computer; the phone only gets an ephemeral client secret (max 2 h).
   4. Actions (lights, reminders…) are handed back to the existing pipeline via the `hand_to_home` tool.
 
-Env: OPENAI_API_KEY. Model/voice below are what the author used on 2026-12-06; check OpenAI docs for current names.
+Env: OPENAI_API_KEY. Model/voice below are what the author used in December 2026; check OpenAI docs for current names.
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def mint(instr: str) -> dict:
 def mint_batch(instr: str, spares: int = 4) -> dict:
     """One pass plus a few spares, for calls placed from the watch.
 
-    Found 2026-12-09: an ephemeral secret is single-use over WebSocket — the second session opened with the same
+    Found by trying it: an ephemeral secret is single-use over WebSocket — the second session opened with the same
     secret is refused ("Ephemeral token already used"). The watch call (phone: WatchCall.kt) takes one unused secret
     per call from pass["spares"] (then pass["value"]) and reports how many are left as `rt_left` in its /home sync
     reply. Mint a fresh batch when that drops to 1 or less. Minting is free; only voice sessions are billed.

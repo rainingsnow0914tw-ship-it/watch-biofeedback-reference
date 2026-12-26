@@ -44,7 +44,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="家務提醒信箱：每 30 秒問一次家裡的信箱有沒有新家務，讓通知準時跳出來" />
+                android:value="家務提醒信箱：一直連著家裡的信箱等新家務，一有就馬上跳通知" />
         </service>
 
         <!-- ⌚ 錶傳來的話／回答（Wear 資料層） -->

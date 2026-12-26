@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r""">   因為本來不會的，是你連完無線偵錯之後就變這樣。
->   我懷疑是不是跟那個手機一樣，因為你們每次用完手機之後，
+r"""誰動了設定 —— 記下手錶設定的每一次變化，讓「它自己變了」變成查得到的事。
 
-
-查證結果（翻整份逐字稿的工具呼叫紀錄）：
+為什麼要有這支：
+    有一次手錶的自動旋轉關掉之後，後來又自己開了。先懷疑是這套程式用 adb 改的，
+    於是把下過的每一條指令翻出來對：
 ```
-settings put system accelerometer_rotation 0    ← 我執行過，1 次（關掉）
-settings put system accelerometer_rotation 1    ← **一次都沒執行過**
-                                                   （grep 撈到的 3 次是我訊息裡
+settings put system accelerometer_rotation 0    ← 有，1 次（關掉）
+settings put system accelerometer_rotation 1    ← 一次都沒有
 ```
-→ **不是我。但它確實從 0 變回 1 了，而我不知道是什麼做的。**
+    → **不是我們。但它確實從 0 變回 1 了，而不知道是什麼做的** —— 因為中間沒有任何紀錄。
 
-## 所以這支存在的理由
-
-與其下次再猜一輪，不如現在就開始記 —— 每次跑都存一份快照，
-下次它再變，**變化前後發生了什麼就查得到**。
+    與其下次再猜一輪，不如現在就開始記：每次跑都存一份快照，
+    下次它再變，**變化前後發生了什麼就查得到**。
 
 ⚠ 這支跟 `更新前存證.py` 的分工：
 ```
 更新前存證.py   手動、一次性、為了系統更新前後比對，會存 APK 跟原始資料
+誰動了設定.py   常態、輕量、`每天對一下.py` 每次都跑，只存設定值和時間
 ```
 
 用法：
@@ -35,15 +33,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import 裝置  # noqa: E402
+import utf8_output  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent / "生理資料" / "設定變化.jsonl"
 
 # 只盯這些 —— 全部設定有一千多項，噪音太大會沒人看。
-
+# 選的標準：改了會影響戴錶的人用起來的感覺，或影響收資料的能力。
 WATCH = {
     "system": [
-        "accelerometer_rotation",
+        "accelerometer_rotation",     # 螢幕自動旋轉
         "user_rotation",
         "screen_brightness",
         "screen_off_timeout",
@@ -58,12 +57,11 @@ WATCH = {
         "setting_home_key_double_press",
         "setting_gesture_launch_app",
         "setting_gesture_launch_on",
-
-        #   `com.google.android.apps.wearable.settings` 震了 135 次、每次約 2.1 秒，
-        #   **其中 82 次（61%）在凌晨兩點到六點之間**。
-
-        #   我們的資料都還在流（12/12 驗證過），因為資料是手錶自己在收。
-
+        # 手錶跟手機斷線時的震動提醒，震動史裡記在
+        #   `com.google.android.apps.wearable.settings` 名下，每次長震約 2.1 秒。
+        #   藍牙斷斷續續的時候，它就跟著一直震，實測多半發生在半夜。
+        #   而斷線的時候資料並沒有丟：抽查 12 次長震，12 次資料都接得上，
+        #   因為收資料的是手錶自己，連回來再補送。所以這個提醒對收資料沒有用，只會吵。
         "disconnection_alert_on",
         "restrict_disconnection_alert",
         "setting_disconnection_alert_at_home_disallowed",
@@ -84,10 +82,7 @@ def 讀一份(w: str) -> dict:
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
 
     if "--歷史" in sys.argv:
         if not OUT.exists():
@@ -112,7 +107,7 @@ def main() -> None:
         w = 裝置.找("watch")
     except Exception as e:
         # ⚠ 連不上就是連不上。**不要寫一份空的快照** ——
-
+        #   那會讓「這次沒看到」變成「全部變成空的」，下次一比對就報出一堆假變化。
         print(f"  手錶連不上，這次不記：{e}")
         return
 
@@ -139,7 +134,7 @@ def main() -> None:
     for k, (o, n) in diff.items():
         print(f"    {k}")
         print(f"       {o} → {n}")
-    print("  （不是妳改的話，跟我說 —— 我會去查那段時間發生什麼）")
+    print("  （不是你自己改的話，去查這兩份之間發生了什麼：系統更新、重開機、裝了新的 app）")
 
 
 if __name__ == "__main__":

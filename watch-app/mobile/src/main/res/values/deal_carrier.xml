@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 優惠過濾：自己的電信商（怎麼用見 DealPolicy.kt）。
+         三格都空著＝沒設定，只看三星的優惠。填好重新編譯就會生效。
+           deal_carrier_package  電信商 App 的套件名，例如 com.example.carrier（這是編的）
+           deal_carrier_label    錶上要顯示的名字
+           deal_carrier_words    Facebook 貼文裡會出現的字，逗號分開 -->
+    <string name="deal_carrier_package" translatable="false"></string>
+    <string name="deal_carrier_label" translatable="false"></string>
+    <string name="deal_carrier_words" translatable="false"></string>
+</resources>

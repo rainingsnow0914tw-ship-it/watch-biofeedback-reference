@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+import safe_settings
 import 摘要層
+import utf8_output
 
 DATA = Path(__file__).resolve().parent.parent / "生理資料"
 CFG = DATA / "手錶橋接" / "puller_config.json"
@@ -56,8 +57,11 @@ def main() -> int:
     parser.add_argument("--host", help="current phone IP or http://host:port; leaves saved config unchanged")
     parser.add_argument("days", nargs="+", help="closed dates, YYYY-MM-DD")
     args = parser.parse_args()
-    cfg = json.loads(CFG.read_text(encoding="utf-8"))
-    host = str(args.host or cfg["ip"])
+    cfg = safe_settings.read(CFG)
+    host = str(args.host or cfg.get("ip") or "")
+    if not (host and cfg.get("token")):
+        print(f"no phone address or token in {CFG.name}: run watch_puller.py --once first, or give --host")
+        return 1
     base = host if host.startswith("http") else f"http://{host}:8788"
 
     def get(path: str) -> bytes:
@@ -97,8 +101,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     raise SystemExit(main())

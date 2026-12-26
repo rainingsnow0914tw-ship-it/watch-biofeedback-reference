@@ -19,7 +19,7 @@ import org.json.JSONObject
  *   ask（電腦上的 Claude 問你）：選項按鈕（最多 4 個）＋ 🎤 講
  *   chore（家務）：✅ 好了　🙅 做不到（→ 選理由或 🎤 講）　⏰ 晚點
  * 按了 → 「送出中…」→ 手機回「送到了」→ 震一下「已送出 💜」→ 自己關掉。
- * 2026-12-09 第一位路人：「誰會劃開通知看呢？震一下不會弄啊。」→ 這張就是答案。
+ * 為什麼要整張跳出來：錶上只震一下、留一則通知，還要自己滑下去找，多半就算了。直接看到字和按鈕，抬手就能按完。
  */
 class CardActivity : Activity() {
     private lateinit var card: JSONObject

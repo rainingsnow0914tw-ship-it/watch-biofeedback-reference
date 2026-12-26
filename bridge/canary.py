@@ -2,18 +2,24 @@
 
 ## 為什麼要有這支
 
+這個專案最常犯的錯是**東西看起來在動，其實安靜地沒在做事**。最典型的一次：
+triage 拿最後一筆資料當「現在」，紅燈在物理上不可能亮，
+影子模式那段時間零誤報的漂亮成績，因此是假的。
 
 修掉那一次，只解決了那一次。**下一個安靜不動作的東西還沒被發現，
 因為沒有東西在找它。**
 
+這支就是去找它的：餵一批保證會觸發的假資料進 `triage.assess()`，
 斷言它真的照約定回應。不照約定就用非零離開碼喊出來。
 
+    凡是「應該在壞掉時出聲」的東西，都要定期被證明它還會出聲。
 
 ## 🔴 這支自己的設計約束
 
 **金絲雀壞掉的時候要炸得很大聲，不能靜靜通過。**
 
 所以這裡刻意**沒有任何 try/except**。`import triage` 失敗、`assess` 簽章變了、
+`Verdict` 欄位改名，一律讓整支炸掉：安靜地跳過檢查，跟警報安靜地不響是同一種壞法。
 
 ## 怎麼跑
 
@@ -22,7 +28,8 @@
 
 建議接在開機或每日排程上，失敗就出聲。
 
-     所以由沒碰過硬體、只讀過 code 的外部視角來寫這些斷言）"""
+（寫元件的人心裡都有「它應該怎樣」，出題會不自覺照著自己的想法出，
+所以這些斷言是由沒碰過硬體、只讀過程式碼的外部視角來寫的。）"""
 
 from __future__ import annotations
 
@@ -33,11 +40,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import triage  # noqa: E402  —— 不包 try/except 是刻意的，見檔頭
+import utf8_output  # noqa: E402
 
-NOW = datetime(2026, 8, 17, 12, 0, 0)
+NOW = datetime(2026, 1, 5, 12, 0, 0)
 """固定時間，讓每次跑的結果都一樣。
 
-用真實時鐘的話，測試會在某些時刻通過、某些時刻失敗，"""
+用真實時鐘的話，測試會在某些時刻通過、某些時刻失敗，
+這種時好時壞的紅字，最後一定會被人用「重跑一次就好」帶過去。"""
 
 FAILED: list[str] = []
 SEEN_LEVELS: set[str] = set()
@@ -55,7 +64,9 @@ def check(name: str, records: list[dict], want_level: str,
 
     ⚠ 為什麼理由也要比對，不能只看等級：
 
-        一個把資料整包弄丟的 bug 會讓這條檢查**用錯誤的理由通過**。"""
+        「管線斷了」和「完全沒有資料」都回 unknown。只看等級的話，
+        一個把資料整包弄丟的 bug 會讓這條檢查**用錯誤的理由通過**，
+        變成一個其實在測別的東西的測試。"""
     v = triage.assess(records, now=NOW)
     SEEN_LEVELS.add(v.level)
 
@@ -104,9 +115,6 @@ def check_shape() -> None:
 # ══════════════════════════════════════════════════════════════════
 # 第二關：門檻之間的關係
 #
-
-
-#
 # 每個門檻各自看都很合理，但它們**互相會把對方關掉**，
 # 而那種失效不會有任何錯誤訊息。
 # ══════════════════════════════════════════════════════════════════
@@ -116,11 +124,11 @@ def check_thresholds() -> None:
 
     # 🔴 最重要的一條關係
     #
-
-
+    # 「戴著但量不到心跳 → 紅燈」這條路，要**管線還活著**才走得到：
+    # assess() 會先問還有沒有新資料進來，沒有就直接回 unknown。
     #
-
-
+    # 所以只要 SIGNAL_LOST_MIN >= PIPELINE_DEAD_MIN，在「只有心率停掉」的情況下，
+    # 紅燈永遠等不到，先被 unknown 攔走。
     # 兩個數字各自看都很合理，錯只存在於它們的關係裡。
     if triage.SIGNAL_LOST_MIN >= triage.PIPELINE_DEAD_MIN:
         FAILED.append("SIGNAL_LOST_MIN >= PIPELINE_DEAD_MIN")
@@ -129,7 +137,7 @@ def check_thresholds() -> None:
         print("         → 心率單獨停掉時，紅燈會被『管線死了』搶先攔截。")
         print("         這兩個數字各自看都合理，錯在它們的關係。")
 
-
+    # 門檻被調成沒有意義的值。triage 自己寫著這些數字全部是暫定的，
     # 所以它們**一定會被人改**，而改壞了不會有任何症狀。
     for name, lo, hi in (("SIGNAL_LOST_MIN", 5, 60),
                          ("PIPELINE_DEAD_MIN", 5, 120),
@@ -145,7 +153,7 @@ def check_thresholds() -> None:
         print(f"  FAIL MIN_TRUST_RATIO = {triage.MIN_TRUST_RATIO}，應該在 0–1 之間")
 
     # 🔴 如果每一個指標版本的靜止門檻都是 None，
-
+    #    「不動太久」就整條偵測不到了，而且很安靜：
     #    assess() 會老實回 unknown，日誌看起來很正常，
     #    但沒有人會注意到那條路從此再也不會亮黃燈。
     calibrated = [k for k, t in triage.STILL_ACTIVITY_BY_VERSION.items()
@@ -155,15 +163,15 @@ def check_thresholds() -> None:
         print("  FAIL STILL_ACTIVITY_BY_VERSION 裡每一個版本都是 None")
         print("         → 不動偵測整條關閉，而且不會有任何症狀。")
 
-
+    # 🔴 光看「有沒有任何一個版本校準過」還不夠。
     #
     #    手錶現在正在產出的是**最新那個版本**。如果最新版本沒校準，
-
+    #    不動偵測對現在正在收的資料就是關著的，
     #    而舊版本還校準著，所以上面那條檢查會開開心心地通過。
     #
-
+    #    真的試過：把最新版本的門檻改成 None，
     #    第一版金絲雀**全部通過** —— 因為造假資料的那支函式
-
+    #    會去挑一個有校準的版本，於是默默退回去測舊版本。
     #    **金絲雀自己適應了故障，而不是報告故障。**
     if triage.STILL_ACTIVITY_BY_VERSION:
         newest = max(triage.STILL_ACTIVITY_BY_VERSION)
@@ -210,13 +218,13 @@ def check_alarms(verbose: bool) -> None:
 
     # ── 陽性對照 ────────────────────────────────────────────────
     #
-    # 🔴 這兩條是整支金絲雀的地基，而且是我（外部視角）加的重點。
+    # 🔴 這兩條是整支金絲雀的地基。
     #
-
-
+    # 下面那些「不准回綠燈」的斷言有一個共同的弱點：
+    # assess() 要是壞成什麼都回 unknown，它們會全部通過。
     # 一支永遠通過的金絲雀，跟一個永遠不會響的警報器是同一個東西。
     #
-
+    # 所以要先證明綠燈**還回得出來**，後面那些「不准綠」才有意義。
 
     check("陽性對照：一切正常時回得出綠燈",
           hr_stream(59, 0) + motion_stream(59, 0, activity=thr * 20),
@@ -227,25 +235,25 @@ def check_alarms(verbose: bool) -> None:
     check("陽性對照：離腕充電是綠燈",
           hr_stream(59, 5) + [rec(1, "hr", bpm=0, on_body="off", charging=True, batt=88)],
           "green", "充電",
-          "充電被誤判成異常的話會一直誤報，而誤報會把 LINE 那條通道燒掉",
+          "充電被誤判成異常的話會一直誤報，誤報多了，真的出事那次就沒有人會看",
           verbose)
 
     # ── 紅燈 ────────────────────────────────────────────────────
     #
     # 注意這個情境的形狀：**動作量還在送、只有心率停了。**
     # 整條管線一起死掉的話 assess() 會先回 unknown（那是對的，見下一條），
-
+    # 所以紅燈的唯一入口，就是資料還在流、但心率量不到。
     check("紅燈：戴著卻量不到心跳",
           hr_stream(59, quiet) + motion_stream(quiet - 1, 0, activity=thr * 20),
           "red", "量不到心跳",
           "這是唯一會叫人的那條路。它不響，整個系統就只是一台記錄器",
           verbose)
 
-
+    # ── 管線死掉，不准說「正常」 ────────────────────────────────
     check("管線死掉 → 說不準，不是正常",
           hr_stream(dead + 60, dead) + motion_stream(dead + 60, dead, activity=thr * 20),
           "unknown", "沒有任何新資料進來",
-          "8/16 那個洞的本體：管線死七小時，它照樣說『看起來正常』",
+          "真的出過的洞：管線死了七小時，它照樣說『看起來正常』",
           verbose)
 
     check("完全沒有資料 → 說不準",
@@ -260,15 +268,15 @@ def check_alarms(verbose: bool) -> None:
           "沒戴的錶比睡著的人還靜 —— 不知道戴沒戴時說『正常』是最危險的假陰性",
           verbose)
 
-
+    # 這條測的是「**欄位整個沒有**」，跟上面那條 on_body="unknown" 不一樣。
     #
     #   triage 的註解特別強調：沒有 on_body 這個欄位時要回 "unknown"，
-
+    #   **不是 "on"**。
     #
-
+    #   真的試過：把 on_body_of 最後那個
     #   `return "unknown"` 改成 `return "on"`，第一版金絲雀全部通過 ——
-    #   因為我造的每一筆假資料都乖乖帶了 on_body 欄位，
-
+    #   因為造出來的每一筆假資料都乖乖帶了 on_body 欄位，
+    #   「欄位不存在」那條路從來沒有被走到過。
     check("完全沒有 on_body 欄位 → 不准當成戴著",
           [rec(m, "hr", bpm=70) for m in range(59, 0, -1)],
           "unknown", "不確定錶在不在手上",
@@ -288,19 +296,19 @@ def check_alarms(verbose: bool) -> None:
           + motion_stream(9, 0, activity=1.0, trust=True)
           + [rec(0.2, "hr", bpm=70, on_body="on")],
           "unknown", "取樣不足",
-          "取樣一低數值會被灌大。8/16 就是拿被灌大的數字校出一個假門檻",
+          "取樣一低數值會被灌大，以前就是拿被灌大的數字校出一個假門檻",
           verbose)
 
     check("這一小時沒有動作量 → 說不準，不是正常",
           hr_stream(59, 0),
           "unknown", "沒有任何動作量資料",
-          "『通道壞了』跟『她一直在動所以沒事』在舊版裡長得一模一樣",
+          "『通道壞了』跟『人一直在動所以沒事』在舊版裡長得一模一樣",
           verbose)
 
-    # ⚠ 這條的假資料有個陷阱，我第一次就造錯了：
+    # ⚠ 這條的假資料有個陷阱，第一次就造錯了：
     #   assess() 先看**最後一筆**的 on_body。如果最後一筆是離腕的動作量，
-
-
+    #   會在「錶脫下來了」那條就先回黃燈，根本走不到動作量的閘門。
+    #   這裡要測的是「現在戴著，但這一小時的動作量全是離腕時收的」，
     #   所以最後一筆必須是 on_body="on" 的心率。
     check("錶整小時都不在手上 → 不准做不動判斷",
           hr_stream(59, 0)
@@ -308,7 +316,7 @@ def check_alarms(verbose: bool) -> None:
              for m in range(59, 1, -1)]
           + [rec(0.2, "hr", bpm=70, on_body="on")],
           "unknown", "錶都不在手上",
-          "阿公把錶放床頭櫃 → 系統回報『睡得很安穩』，這是最致命的失效方向",
+          "戴錶的人把錶脫下來放在桌上 → 系統回報『睡得很安穩』，這是最致命的失效方向",
           verbose)
 
     # ── 未校準的指標版本 ────────────────────────────────────────
@@ -332,18 +340,21 @@ def check_alarms(verbose: bool) -> None:
 
 
 def check_default_now(verbose: bool) -> None:
-    """🔴 **這一條是這支金絲雀第一版漏掉的，而且漏得很諷刺。**
+    """沒有傳 now 的那條路。
+
+    🔴 **這一條是這支金絲雀第一版漏掉的，而且漏得很諷刺。**
 
     為了每次跑的結果一樣，上面每個案例都固定傳 `now=NOW`。
+    而它要防的那個 bug，正好就長在「沒有傳 now 的時候，拿什麼當現在」：
     `now = now or T(records[-1])`，讓資料自己定義時間。
 
     固定傳 now，就等於永遠不會執行到那個 `or` 後面。
-    於是整支金絲雀對它要防的那個 bug 完全瞎掉。
-
+    於是整支金絲雀對它要防的那個 bug 完全瞎掉。真的試過：
         把 `now = now or T(records[-1])` 原樣塞回 triage.py，
         第一版金絲雀 12 條**全部通過、離開碼 0**。
 
     所以這一條刻意用**真實時鐘**：餵一批明顯過期的資料、不傳 now，
+    要求它回「沒有任何新資料進來」。有人把預設值改回去的話，
     這批過期資料在它眼裡就會變成新鮮的，於是回綠燈 —— 這條就會叫。
 
     代價是這一條不像其他條那樣完全確定（它依賴真實時鐘），
@@ -351,7 +362,7 @@ def check_default_now(verbose: bool) -> None:
     print("[4/4] 檢查「沒傳 now」時拿什麼當現在")
     mv, thr = _calibrated_mv()
     real_now = datetime.now()
-    stale_from = triage.PIPELINE_DEAD_MIN + 90
+    stale_from = triage.PIPELINE_DEAD_MIN + 90    # 遠比判定斷線的門檻還舊
     stale_to = triage.PIPELINE_DEAD_MIN + 30
 
     def old(minutes_ago: float, type_: str, **kw) -> dict:
@@ -377,7 +388,7 @@ def check_default_now(verbose: bool) -> None:
     print("  FAIL 餵了一批 30–110 分鐘前的舊資料、不傳 now")
     print(f"         應該回：[unknown] …沒有任何新資料進來…")
     print(f"         實際回：[{v.level}] {v.reason}")
-    print("         → 「現在」很可能又是由資料自己定義的（8/16 那個 bug 的本體）。")
+    print("         → 「現在」很可能又是由資料自己定義的。")
     print("         那會讓管線死掉時，判斷層照樣回報一切正常。")
 
 
@@ -394,12 +405,12 @@ def main() -> int:
 
     # 🔴 最後一道，也是最容易被忽略的一道。
     #
-
-
+    # 上面每一條都可能各自通過，而整體其實是死的：
+    # 只要 assess() 退化成什麼都回 unknown，所有「不准回綠燈」的斷言
     # 都會開開心心地通過。
     #
     # 所以這裡直接要求：四種等級在這一輪裡**全部真的出現過**。
-
+    # 這一條掛掉的意思是判斷層塌成一種答案了，而塌掉不會有錯誤訊息。
     print("\n[終] 四種等級都真的出現過嗎")
     missing = {"green", "yellow", "red", "unknown"} - SEEN_LEVELS
     if missing:
@@ -410,8 +421,8 @@ def main() -> int:
         print("  OK   green / yellow / red / unknown 全部出現過")
 
     # 用 OK / X 純文字標記，不用 ✓✗ 或 emoji ——
-    # 這台的主控台是 cp950，✗ 直接讓整支 UnicodeEncodeError 炸掉。
-    # （家規早就寫過這條，我第一版還是踩了。）
+    # 繁體中文 Windows 的主控台預設是 cp950，印 ✗ 會直接讓整支 UnicodeEncodeError 炸掉，
+    # 而金絲雀最不該死的地方，就是印結果的這幾行。
     print()
     if FAILED:
         print(f"X 金絲雀死了 —— {len(FAILED)} 條沒過：")
@@ -425,4 +436,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     sys.exit(main())

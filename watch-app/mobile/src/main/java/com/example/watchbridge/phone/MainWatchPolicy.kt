@@ -1,7 +1,7 @@
 package com.example.watchbridge.phone
 
 /**
- * 哪一支錶是「主錶」（2026-12-10）。純邏輯，方便測。規則見 WearReceiver.isMainWatch 的說明。
+ * 哪一支錶是「主錶」。純邏輯，方便測。規則見 WearReceiver.isMainWatch 的說明。
  * hasPlainFiles／ultraConnected 用 lambda：只有真的要「認領主錶」那一刻才去查（查連線要等藍牙）。
  */
 object MainWatchPolicy {

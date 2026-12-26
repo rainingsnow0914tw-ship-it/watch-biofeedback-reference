@@ -3,7 +3,21 @@ package com.example.watchbridge
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-
+/**
+ * 動作量計 —— 把加速度計的原始波形，在手錶上就壓成「每分鐘一個數字」。
+ *
+ * 為什麼一定要在手錶上先算：
+ *     加速度計每秒 25 筆，一天就是兩百多萬筆。全部存下來的話，每次分析都要重算一遍，藍牙也送不動。
+ *     **在源頭壓成有意義的數字，後面的邏輯才簡單。**
+ *
+ * 用哪個指標：
+ *     相鄰兩筆「加速度大小」相差多少的平均（mean absolute successive difference），
+ *     跟睡眠研究用的活動記錄儀是同一個想法 —— 量的是「變化」，不是「姿勢」：
+ *     手舉著不動，重力方向變了但沒有動作，這個指標不會被騙。
+ *
+ * 拿來做什麼：判斷有沒有在動、睡得安不安穩，還有「躺著太久完全沒動」這種該注意的情況。
+ *     門檻要用戴錶的人自己的基線，不要抄通用值。
+ */
 class MotionMeter(
     private val windowMs: Long = 60_000,
     /** 相鄰差小於這個值就算「靜止」。**單位跟餵進來的資料一致** ——
@@ -17,12 +31,12 @@ class MotionMeter(
     private var peak = 0.0
     private var lastMag = -1.0
     private var stillCount = 0
-    
+    // 姿勢：這一分鐘重力向量的平均。加速度計本身就是水平儀，不用多開感測器。
     private var sumX = 0.0; private var sumY = 0.0; private var sumZ = 0.0; private var nG = 0
 
-    // stillThreshold 已經移到建構參數。
+    // stillThreshold 是建構參數，不寫死在這裡。
     //
-    // 為什麼（2026-08-15）：原本寫死 30.0，那是照**三星 SDK 的原始單位**校的。
+    // 為什麼：原本寫死 30.0，那是照**三星 SDK 的原始單位**校的。
     // 換成 SensorManager 之後單位變成毫 m/s²（重力 = 9810，已實測 9759 驗證），
     // 兩邊的 30 不是同一個 30 —— 不改的話靜止比例會整個錯掉，
     // 而且**錯得很安靜**：數字照樣印出來，只是意義變了。

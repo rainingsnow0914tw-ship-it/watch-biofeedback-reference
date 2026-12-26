@@ -1,7 +1,7 @@
 ﻿<#
   手機＋手錶 一步一步安裝 ／ Guided setup for the phone app and the watch app (Windows)
 
-  為什麼有這支：第一位試裝的人照 README 裝了大約五個小時。卡住的地方大多是「沒人告訴你下一步按哪裡」：
+  為什麼有這支：照說明書從零裝，很容易卡上好幾個小時。卡住的地方大多是「沒人告訴你下一步按哪裡」：
   找不到 adb、Java 版本不對、沒有 gradlew、三星套件、手機要按「允許 USB 偵錯」、錶要配對碼。
   這支把那些檢查串起來：能自己修的自己修，要人按的就停下來用白話說按哪裡。
 
@@ -12,7 +12,7 @@
     powershell -ExecutionPolicy Bypass -File tools\setup_phone_watch.ps1 -WatchOnly # 只裝錶（手機已裝好）
 
   它不會做的事：不碰你的帳號密碼、不幫你開三星 Health Sensor 開發者模式（三星規定要本人照官方說明開）、
-  不設定電腦端的 bridge/ 收集器與金鑰（那是下一段，見 README）。
+  不設定電腦端的 bridge/ 收集器與鑰匙（那是下一段，見 docs/BUILD.md 的「二、電腦端」），不會沒問過就讓 App 知道你在哪裡。
 #>
 param([switch]$CheckOnly, [switch]$PhoneOnly, [switch]$WatchOnly)
 
@@ -39,9 +39,9 @@ function WaitEnter($q) { if (-not $CheckOnly) { [void](Read-Host "  $q 好了按
 Step 1 '找 adb（電腦跟手機、手錶講話用的工具）'
 $SdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) | Where-Object { $_ }
 $Adb = $null
-$cmd = Get-Command adb -ErrorAction SilentlyContinue
-if ($cmd) { $Adb = $cmd.Source }
+# 先看 SDK 裡的那一支，再看 PATH，跟 bridge\裝置.py 同一個順序：兩支版本不同的 adb 會互相把對方的服務停掉
 foreach ($s in $SdkCandidates) { $p = Join-Path $s 'platform-tools\adb.exe'; if (-not $Adb -and (Test-Path $p)) { $Adb = $p } }
+if (-not $Adb) { $cmd = Get-Command adb -ErrorAction SilentlyContinue; if ($cmd) { $Adb = $cmd.Source } }
 if ($Adb) { Ok "adb：$Adb" }
 else {
     Bad '找不到 adb。'
@@ -97,8 +97,16 @@ elseif ($Sdk) {
 # ---------------------------------------------------------------- 4. 三星套件
 Step 4 '三星 Health Sensor SDK（錶讀心率、皮膚溫度要用；依授權不能放進倉庫）'
 $aar = @(Get-ChildItem (Join-Path $App 'wear\libs') -Filter *.aar -ErrorAction SilentlyContinue)
-$CanWatch = $aar.Count -gt 0
-if ($CanWatch) { Ok "找到套件：$($aar[0].Name)" }
+# 沒有套件的人，可以照 FOR-AI.md 的 3e 放兩個頂替的小檔，錶 App 一樣編得過，只是少了皮膚溫度、心跳間隔、動作量
+$StandIn = Test-Path (Join-Path $App 'wear\src\main\java\com\samsung\android\service\health\tracking\data\TrackerUserProfile.kt')
+$CanWatch = $StandIn -or $aar.Count -gt 0
+if ($aar.Count -gt 0) {
+    Ok "找到套件：$($aar[0].Name)"
+    if ($StandIn) { Warn '頂替用的小檔 TrackerUserProfile.kt 還在，會擋在真的套件前面。先照 FOR-AI.md 的 3e 換回來再編。' }
+}
+elseif ($StandIn) {
+    Ok '沒有三星套件，用頂替的小檔編：可以對錶講話、有心率；不會有皮膚溫度、心跳間隔、動作量。'
+}
 else {
     Warn '沒有三星套件 → 這次只能裝手機 App，錶 App 編不過。'
     Say '1) 用三星帳號登入 https://developer.samsung.com/health/sensor 下載 Samsung Health Sensor SDK'
@@ -110,7 +118,7 @@ else {
 
 if ($CheckOnly) {
     Step 5 '-CheckOnly：到這裡為止，沒編譯也沒安裝'
-    & $Adb devices
+    if ($Adb) { & $Adb devices }   # 還沒有 adb 的人正是會跑 -CheckOnly 的那一群；空的 $Adb 拿去執行，會噴一段看不懂的紅字
     if ($Todo.Count) { Write-Host ""; Warn '還欠：'; $Todo | ForEach-Object { Say "- $_" } } else { Ok '檢查都過了，拿掉 -CheckOnly 再跑一次就會開始裝' }
     exit 0
 }
@@ -152,12 +160,24 @@ if (-not $WatchOnly) {
     Ok "手機：$Phone"
     & $Adb -s $Phone install -r $PhoneApk
     if ($LASTEXITCODE -ne 0) { Bad '手機安裝失敗。如果訊息有 INSTALL_FAILED_UPDATE_INCOMPATIBLE，代表手機上有舊版（不同簽章），先在手機上解除安裝再跑。'; exit 1 }
-    Grant $Phone @('android.permission.POST_NOTIFICATIONS','android.permission.ACTIVITY_RECOGNITION','android.permission.ACCESS_COARSE_LOCATION',
-                   'android.permission.ACCESS_FINE_LOCATION','android.permission.RECORD_AUDIO','android.permission.BLUETOOTH_CONNECT')
+    Grant $Phone @('android.permission.POST_NOTIFICATIONS','android.permission.ACTIVITY_RECOGNITION',
+                   'android.permission.RECORD_AUDIO','android.permission.BLUETOOTH_CONNECT')
+    # 位置不順手代開，要問過。它只有設了雲端中轉站才用得到，而且一設定就會一直往上送（docs\SECURITY.md）
+    $where = ''
+    Say '手機 App 可以知道你在哪裡，但只有自己架了雲端中轉站才用得到。打開之後，中轉站一設定好，就每 5 分鐘送一次位置上去。'
+    if (Ask '要打開位置權限嗎？不確定就按 n，以後在手機的設定裡隨時可以開') {
+        Grant $Phone @('android.permission.ACCESS_COARSE_LOCATION','android.permission.ACCESS_FINE_LOCATION')
+        $where = '、位置'
+        Later '手機：「背景位置」Android 不准程式代開，要的話到手機設定裡，把這個 App 的位置改成「一律允許」'
+    }
     & $Adb -s $Phone shell cmd deviceidle whitelist +$Pkg 2>$null | Out-Null   # 不要被省電殺掉
-    & $Adb -s $Phone shell monkey -p $Pkg -c android.intent.category.LAUNCHER 1 2>$null | Out-Null
-    Ok '手機 App 裝好、打開了；通知、麥克風、位置權限已代開，也加進了省電白名單。'
-    Later '手機：「背景位置」「使用情況存取」「Health Connect 讀取」三項 Android 不准程式代開，App 第一次問的時候按允許'
+    # 一定要指名打開「阿寶橋接」那一頁：這個 App 有兩個圖示，只有它會開始收資料、產生鑰匙。
+    # 用 monkey 的話，它是從所有圖示裡隨便挑一個來開
+    & $Adb -s $Phone shell am start -n "$Pkg/.phone.MainActivity" 2>$null | Out-Null
+    Ok "手機 App 裝好、打開了（「阿寶橋接」那個圖示）；通知、麥克風${where}權限已代開，也加進了省電白名單。"
+    Later '手機：第一次裝的話，電腦要用的鑰匙剛剛印在日誌裡，只印這一次。現在就照 docs\BUILD.md 的「位址和鑰匙」抓下來'
+    Later '手機：想讀三星判的睡眠，要自己開：設定裡搜尋「Health Connect」→ 應用程式權限 → 阿寶橋接 → 允許「睡眠」。App 不會跳出來問'
+    Later '手機：「使用情況存取」想讓它知道你在用哪個 App 才開。一樣，設了中轉站就會跟著送上去'
 }
 
 # ---------------------------------------------------------------- 7. 手錶
@@ -167,7 +187,7 @@ if ($CanWatch -and -not $PhoneOnly) {
     Say '進「無線偵錯」→「配對新裝置」，錶上會出現 IP:埠 和 6 位數配對碼（配對碼一分鐘左右就換，看到就馬上輸入）。'
     $Watch = $null
     for ($i = 0; $i -lt 3 -and -not $Watch; $i++) {
-        $pairAt = Read-Host '  錶上「配對新裝置」那頁的 IP:埠（例如 192.168.1.23:37155）'
+        $pairAt = Read-Host '  錶上「配對新裝置」那頁的 IP:埠（像 192.168.x.x:37155，冒號後面五位數）'
         $code   = Read-Host '  6 位數配對碼'
         & $Adb pair $pairAt $code
         if ($LASTEXITCODE -ne 0) { Warn '配對沒過：配對碼可能過期了，回錶上重按「配對新裝置」再來一次。'; continue }
@@ -186,8 +206,9 @@ if ($CanWatch -and -not $PhoneOnly) {
     & $Adb -s $Watch shell appops set $Pkg SYSTEM_ALERT_WINDOW allow 2>$null | Out-Null
     & $Adb -s $Watch shell appops set $Pkg REQUEST_INSTALL_PACKAGES allow 2>$null | Out-Null   # 之後可以走藍牙更新（bridge\install_watch.sh）
     & $Adb -s $Watch shell cmd deviceidle whitelist +$Pkg 2>$null | Out-Null
-    & $Adb -s $Watch shell monkey -p $Pkg -c android.intent.category.LAUNCHER 1 2>$null | Out-Null
-    Ok '錶 App 裝好、打開了；感測器、通知、麥克風、浮動視窗、藍牙更新權限已代開。'
+    # 跟手機一樣要指名：錶上有九個圖示，隨便開一個可能是「開關燈」或「阿寶電話」，資料卻一筆都不會開始收
+    & $Adb -s $Watch shell am start -n "$Pkg/.MainActivity" 2>$null | Out-Null
+    Ok '錶 App 裝好、打開了（「阿寶橋接」那個圖示）；感測器、通知、麥克風、浮動視窗、藍牙更新權限已代開。'
     Later '錶：「背景讀取身體感測器」Android 不准程式代開，錶上問的時候選「一律允許」'
     Later '錶：三星 Health Sensor 開發者模式要照三星官方說明自己開'
     Later '錶的 IP 之後會變；以後更新錶建議走藍牙：bridge\install_watch.sh（不用再配對）'
@@ -201,5 +222,5 @@ foreach ($s in @($Phone, $Watch) | Where-Object { $_ }) {
 }
 if ($Todo.Count) { Write-Host ""; Warn '剩下要本人按的：'; $Todo | ForEach-Object { Say "- $_" } }
 Write-Host ""
-Say '下一段是電腦端（bridge\ 的收集器、金鑰、回話程式），見 README「跑起來需要什麼」。'
-Say '卡住的話，記進 chores-helper\stuck-log.md，作者會照著改。'
+Say '下一段是電腦端（bridge\ 的收集器、鑰匙、回話程式），見 docs\BUILD.md 的「二、電腦端」。'
+Say '卡住的話，可以照 chores-helper\stuck-log.md 的格式記下來。'

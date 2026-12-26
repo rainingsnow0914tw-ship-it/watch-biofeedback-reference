@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""⚠ 這不是美觀問題。**看不完的報告等於沒有報告** ——
+r"""今日報告 —— 把「對一下」跑出來的東西，整理成一頁看得完的東西。
+
+為什麼要有這支：
+    原本的輸出是**一面牆**：每個標記印五行、每個震動印一行，
+    一天六個標記就是三十幾行，而最重要的那句「今天怎麼樣」被埋在裡面。
+
+⚠ 這不是美觀問題。**看不完的報告等於沒有報告** ——
+  每天要看的東西如果得往下捲三次，過幾天就沒有人看了。
 
 ## 排版原則
 
 ```
 1. 結論在最上面        —— 一句話，不用捲
-4. 有對照才有意義       —— 數字後面附上前幾天，不然 5.0% 是好是壞看不出來
+2. 身體 → 按過的 → 系統 —— 戴錶的人最關心的排前面
+3. 每一筆標記一行       —— 旁邊直接寫「這是什麼造成的」，不列原始震動
+4. 有對照才有意義       —— 數字後面附上前幾天，不然只看 6.0%，是好是壞看不出來
 ```
 
-  三千筆算出來的，也可能是三筆 —— 兩個長得一樣，意思完全相反。"""
+⚠ **涵蓋率一定要出現。** 沒有它，「心率中位 72」可能是
+  三千筆算出來的，也可能是三筆 —— 兩個長得一樣，意思完全相反。（數字是編的）
+
+用法：
+    python 今日報告.py                # 今天
+    python 今日報告.py 2026-01-05     # 指定哪天"""
 
 from __future__ import annotations
 
 import json
+import os
 import statistics
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from 覆蓋率 import classify, headline, window_coverage
+from 覆蓋率 import classify, day_args, headline, window_coverage
+import utf8_output
 
 HERE = Path(__file__).resolve().parent
 BIO = HERE.parent / "生理資料" / "手錶橋接"
@@ -29,8 +45,8 @@ VERDICT = HERE.parent / "生理資料" / "手錶橋接" / "判斷日誌.jsonl"
 
 TAG_NAME = {"unwell": "不舒服", "buzz": "震了", "wake": "起床", "sleep": "睡覺",
             "exercise": "運動", "medicine": "吃藥", "period": "生理期", "other": "其他",
-
-
+            # **這一顆是唯一會直接改寫佩戴判斷的標記** ——
+            # 按下去，手錶當場把 on_body 設成 off，不再靠脈搏猜。
             "off_wrist": "脫錶"}
 
 
@@ -53,6 +69,7 @@ def T(r: dict) -> datetime:
 def _restless(recs: list[dict], a: datetime, b: datetime) -> tuple[float, int] | None:
     """睡眠窗內的翻身比例。回（比例, 可信分鐘）。
 
+    ⚠ **不要先把小動作濾掉再數大動作** —— 這樣寫過一次，
       結果每一天都算出 0.0%，因為要測的東西被前一步濾掉了。"""
     win = [r for r in recs if r.get("type") == "motion" and a <= T(r) <= b
            and str(r.get("on_body")) in ("on", "inferred_on") and r.get("trust") is True]
@@ -101,15 +118,15 @@ def hrv_evidence_line(day: str, coverage: dict, bio_dir: Path | None = None) -> 
     return format_hrv_evidence(windows, coverage)
 
 
-ULTRA2_SINCE = "2026-11-03"
-""" """
+WATCH_SINCE = os.environ.get("WATCH_SINCE", "")
+"""現在這支錶是哪一天開始戴的（2026-01-05 這種）。換過錶才要填：電池不同，換錶以前的日子不拿來比。"""
 BATT_MAX_GAP_S = 180
 """相鄰兩筆 motion（每分鐘一筆）隔超過 3 分鐘就不接 —— 中間可能關機、沒戴、資料沒到，算進去會把耗電稀釋。"""
-STILL_RATIO = 0.9
+STILL_RATIO = 0.9   # 跟 ibi_windows.py 一樣，是 Galaxy Watch Ultra 2 的門檻
 
 
 def battery_drain(path: Path) -> dict | None:
-    """ """
+    """不充電時段的耗電。電量是整數 %，所以逐對累加「掉了幾 %、經過幾小時」，時間夠長加總就準。"""
     if not path.exists():
         return None
     rows = []
@@ -129,7 +146,7 @@ def battery_drain(path: Path) -> dict | None:
         if d < 0:       # 沒充電卻變多：電量計校正跳一下，不算
             continue
         h += gap / 3600; drop += d
-
+        # inferred_on＝好幾個證據推定戴著，算戴著；unknown 不算，寧可說不知道
         if str(a.get("on_body")) in ("on", "inferred_on") and (a.get("still_ratio") or 0) >= STILL_RATIO:
             sh += gap / 3600; sdrop += d
     return {"hours": h, "drop": drop, "rate": drop / h if h >= 1 else None,
@@ -151,17 +168,18 @@ def battery_line(day: str, bio_dir: Path | None = None) -> str:
     prev = []
     for i in range(1, 8):
         dd = (d0 - timedelta(days=i)).strftime("%Y-%m-%d")
-        if dd < ULTRA2_SINCE:
+        if dd < WATCH_SINCE:
             break
         x = battery_drain(base_dir / f"{dd}.jsonl")
         if x and x["rate"] is not None and x["hours"] >= 2:
             prev.append(x["rate"])
+    since = f"，{WATCH_SINCE} 換錶起算" if WATCH_SINCE else ""
     if prev:
         med = statistics.median(prev)
         diff = today["rate"] - med
-        s += f"；前 7 天中位 −{med:.1f}%（{len(prev)} 天，新錶起算）{'多' if diff >= 0 else '少'} {abs(diff):.1f}"
+        s += f"；前 7 天中位 −{med:.1f}%（{len(prev)} 天{since}）{'多' if diff >= 0 else '少'} {abs(diff):.1f}"
     else:
-        s += "；前 7 天沒有可比的日子（新錶起算、每天要 ≥2 小時不充電）"
+        s += f"；前 7 天沒有可比的日子（每天要 ≥2 小時不充電{since}）"
     s += f"　→ 滿電約撐 {100 / today['rate']:.0f} 小時"
     return s
 
@@ -171,7 +189,7 @@ def report(day: str) -> str:
     summary_path = SUM / f"{day}.jsonl"
     raw_path = BIO / f"{day}.jsonl"
     if recs and (not summary_path.exists() or raw_path.stat().st_mtime > summary_path.stat().st_mtime):
-        # A direct report must not quietly use last month's summary.
+        # 直接跑這支的時候，不能悄悄拿一份舊的摘要來用
         import 摘要層
         hours, dsum = 摘要層.build(day)
     else:
@@ -192,25 +210,33 @@ def report(day: str) -> str:
         line("  這一天一筆資料都沒有 —— **不是沒事，是不知道**")
         return "\n".join(L)
 
-
+    # ── 睡眠窗：三星判的 > 自己按的 > 心率推的（而且要連續）──────────
     #
-
-
+    # 🔴 這裡出過一個會說謊的 bug：
+    #   舊版取「該小時心率中位低於 72」的**第一個**和**最後一個**小時，
     #   中間全部當成睡覺 —— **完全不檢查連不連續**。
-
-
+    #   只要一天裡隔很遠的兩個小時心率偏低，它就宣布中間全部在睡，
+    #   而且印在報告的第一行，語氣完全肯定。
     #
-
-
+    #   睡眠偵測當時早就另外校準好了，**卻從來沒有接進這裡**：
     #   校準完的東西沒有上線，等於沒校準。
     a = b = None
     how = ""
     sleep_windows: list[tuple[datetime, datetime]] = []
     實睡秒 = None   # 三星有給實睡時，標題要用它，不能用跨度
-    sleep_snapshot_scope = False
-    sleep_snapshot_notice = "⚠ 三星睡眠快照未取得；空白不代表沒睡"
 
-    # ① 三星自己判的（最可信；由 手機資料接回來.py 存下來）
+    # ① 三星自己判的（最可信）。跟身體電量讀同一份，兩邊才不會講不一樣的話。
+    #    只算**在這一天醒來的**：寫成「開始或結束在這一天」，會把跨午夜的兩晚加在一起。
+    import 身體狀態
+    _segs = 身體狀態.sleep_sessions(day, BIO.parent)
+    if _segs:
+        a, b = _segs[0]["start"], _segs[-1]["end"]
+        sleep_windows = [(x["start"], x["end"]) for x in _segs]
+        實睡秒 = sum(x["asleep_seconds"] for x in _segs)
+        how = f"三星判的，{len(_segs)} 段"
+
+    #    空白有兩種：問過了、三星真的沒記到；或是根本沒去問。要看手機那份快照多新、有沒有蓋到這一天。
+    sleep_snapshot_scope = False
     try:
         sleep_path = BIO.parent / "睡眠.json"
         _s = json.loads(sleep_path.read_text(encoding="utf-8"))
@@ -223,27 +249,20 @@ def report(day: str) -> str:
         sleep_snapshot_notice = (f"三星睡眠快照 {checked_at:%m-%d %H:%M} 更新，查近 {query_days} 天"
                                  if sleep_snapshot_scope else
                                  f"⚠ 三星睡眠快照 {checked_at:%m-%d %H:%M}，已過期或未涵蓋這一天；空白不是沒睡")
-        _segs = []
-        for _x in _s.get("sessions", []):
-            _st = datetime.fromisoformat(str(_x.get("start", "")).split("[")[0]).replace(tzinfo=None)
-            _en = datetime.fromisoformat(str(_x.get("end", "")).split("[")[0]).replace(tzinfo=None)
-            if _st.strftime("%Y-%m-%d") == day or _en.strftime("%Y-%m-%d") == day:
-                _segs.append((_st, _en, int(_x.get("asleep_seconds", 0))))
-        if _segs:
-            _segs.sort()
-            a, b = _segs[0][0], _segs[-1][1]
-            sleep_windows = [(x[0], x[1]) for x in _segs]
-            實睡秒 = sum(x[2] for x in _segs)
-            how = f"三星判的，{len(_segs)} 段"
+    except FileNotFoundError:
+        # 從沒設過睡眠資料的人，檔案本來就不會有。說成「讀取失敗」再附一個英文的例外名稱，會讓人去找不存在的毛病。
+        sleep_snapshot_notice = "還沒有三星的睡眠資料（要先到手機的 Health Connect 把「睡眠」開給這個 App，見 docs/BUILD.md）；空白不是沒睡"
     except Exception as exc:
         sleep_snapshot_notice = f"⚠ 三星睡眠快照讀取失敗（{type(exc).__name__}）；不能判斷有沒有睡"
+    if _segs and not sleep_snapshot_scope:
+        sleep_snapshot_notice = "⚠ 三星睡眠用的是之前存下來的紀錄；這一天可能還有沒收到的"
 
-
+    # ② 自己按的
     if a is None:
         sleep_mk = next((m for m in marks if m.get("tag") == "sleep"), None)
         wake_mk = next((m for m in reversed(marks) if m.get("tag") == "wake"), None)
         if sleep_mk and wake_mk and T(wake_mk) > T(sleep_mk):
-            a, b, how = T(sleep_mk), T(wake_mk), "妳自己按的"
+            a, b, how = T(sleep_mk), T(wake_mk), "自己按的"
             sleep_windows = [(a, b)]
 
     # ③ 心率推 —— **必須是連續的一段**
@@ -265,7 +284,7 @@ def report(day: str) -> str:
             b = datetime.fromisoformat(_best[-1]["t"]) + timedelta(hours=1)
             sleep_windows = [(a, b)]
             # ⚠ 講清楚這是猜的，而且是最弱的一種猜。
-            how = "心率推的（連續段；三星沒判到、妳也沒按）"
+            how = "心率推的（連續段；三星沒判到，也沒有人按）"
 
     # ── 一句話結論 ──────────────────────────────────────────
     verdict = (dsum or {}).get("verdict", "?")
@@ -281,8 +300,8 @@ def report(day: str) -> str:
                          "心率推估段" if how.startswith("心率推的") else "睡眠標記區間")
         L[0] += f"；{segment_label}覆蓋 {covered / 60:.1f}/{total / 60:.1f} 小時"
 
-
-    #   **睡兩段中間醒著十幾個小時，不叫睡了十九小時。**
+    # ⚠ **標題用「實睡」，不是「第一段開始到最後一段結束的跨度」。**
+    #   **睡兩段、中間醒著很久的時候，頭尾的跨度不是睡眠時數。**
     if a and b:
         _時 = (實睡秒 / 3600) if 實睡秒 is not None else (b - a).total_seconds() / 3600
         if 實睡秒 is not None:
@@ -307,17 +326,9 @@ def report(day: str) -> str:
         line("  🏢 " + 環境.daily_floors(day)["line"])
         end = min(datetime.fromisoformat(day) + timedelta(hours=23, minutes=59), datetime.now())
         line("  🌦 " + 環境.pressure_trend(end)["line"] + f"（到 {end:%H:%M}）")
-        heads = []
-        ev_file = HERE.parent / "生理資料" / "哨兵事件.jsonl"
-        for l in ev_file.read_text(encoding="utf-8").splitlines():
-            if '"頭不舒服"' in l and l.startswith('{"t": "' + day):
-                r = json.loads(l); heads.append(f"{r['t'][11:16]}「{r['heard'][:20]}」")
-        if heads:
-            line("  🤕 她說頭不舒服：" + "、".join(heads))
     except Exception as e:
         line(f"  🏢🌦 樓層／氣壓：算不出來（{e}）")
     try:
-        import 身體狀態
         line("  " + 身體狀態.body_battery(day)["line"])
     except Exception as e:
         line(f"  🔋 身體電量：算不出來（{e}）")
@@ -327,10 +338,12 @@ def report(day: str) -> str:
             st <= datetime.fromisoformat(h["t"]) < en for st, en in sleep_windows)]
         if hrs:
             p = sorted(h["hr"]["p50"] for h in hrs)
-            line(f"  睡覺  {a:%H:%M} → {b:%H:%M}　心率中位 {p[len(p)//2]}　"
+            # 一段一段寫。睡兩段只寫頭尾，會被讀成睡了一整天
+            spans = "、".join(f"{st:%H:%M} → {en:%H:%M}" for st, en in sleep_windows)
+            line(f"  睡覺  {spans}　心率中位 {p[len(p)//2]}　"
                  f"最低 {min(h['hr']['lo'] for h in hrs)}")
         if r:
-
+            # ⚠ 一定要附怎麼看，只給一個百分比看不出是好是壞。
             line(f"  翻身比例 {r[0]:.1%}（{r[1]} 分鐘可信）"
                  f"　　（沒有通用標準：請拿你自己不舒服的夜晚和平常的夜晚互相對照）")
     awake = [h for h in hours if "hr" in h and h["verdict"] == "ok"
@@ -356,8 +369,8 @@ def report(day: str) -> str:
             line("        全日覆蓋不足，不列跨日對照")
     line()
 
-
-    line(f"【妳按的】{len(marks)} 次" + (f"，語音 {len(voice)} 段" if voice else ""))
+    # ── 按過的 ──────────────────────────────────────────────
+    line(f"【按過的】{len(marks)} 次" + (f"，語音 {len(voice)} 段" if voice else ""))
     if not marks and not voice:
         line("  （今天沒按也沒錄 —— 那這一天只有生理資料，對不了）")
     buzz = _load(BUZZ / f"{day}.jsonl")
@@ -408,10 +421,10 @@ def report(day: str) -> str:
 
 def _explain(m: dict, t: datetime, bz: list[dict], hours: list[dict],
              a: datetime | None, b: datetime | None) -> str:
-    """ """
+    """一行講清楚「這一筆旁邊發生了什麼」。**不列原始震動，只給結論。**"""
     tag = m.get("tag")
     if tag == "buzz":
-
+        # 震動一定在按下去之前 —— 往前找 5 分鐘，往後只留 1 分鐘（原因見 每天對一下.py）。
         near = []
         for x in bz:
             try:
@@ -429,10 +442,10 @@ def _explain(m: dict, t: datetime, bz: list[dict], hours: list[dict],
             if cause:
                 pkg = cause[-1][1]["pkg"].split(".")[-1]
                 gap = (press - cause[-1][0]).total_seconds()
-                return f"← {pkg} 震了 {cause[-1][1]['ms']}ms，妳 {gap:.0f} 秒後按"
+                return f"← {pkg} 震了 {cause[-1][1]['ms']}ms，{gap:.0f} 秒後按下去"
         if other:
             return f"← {other[-1][1]['pkg'].split('.')[-1]}（沒量到反應時間）"
-
+        # ⚠ 「沒查到」不是「沒發生」。這句要講清楚。
         return "← 前後沒有震動記錄 —— **我沒抓到，不代表沒震**"
     if tag in ("sleep", "wake") and a and b:
         h = next((x for x in hours if x["t"][11:13] == f"{t.hour:02d}"), None)
@@ -444,12 +457,8 @@ def _explain(m: dict, t: datetime, bz: list[dict], hours: list[dict],
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    day = next((x for x in sys.argv[1:] if x.startswith("202")),
-               datetime.now().strftime("%Y-%m-%d"))
+    utf8_output.on()
+    day = next(iter(day_args(sys.argv[1:])), datetime.now().strftime("%Y-%m-%d"))
     print(report(day))
 
 

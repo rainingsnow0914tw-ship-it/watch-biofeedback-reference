@@ -1,7 +1,6 @@
-# 原始生理資料、日記、快照永遠不進公開倉庫
+# 原始生理資料和自己的紀錄永遠不進公開倉庫
 生理資料/
-日記/
-真實案例/
+private/
 outputs/
 三星SDK/
 **/libs/*.aar
@@ -10,6 +9,8 @@ outputs/
 .kotlin/
 local.properties
 __pycache__/
+.venv/
+venv/
 *.pyc
 *.apk
 *.jsonl
@@ -17,4 +18,6 @@ __pycache__/
 *.bak*
 config/*.json
 !config/*.example.json
+*.local.json
+.env
 .history/

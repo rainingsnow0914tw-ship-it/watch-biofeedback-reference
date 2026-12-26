@@ -2,10 +2,16 @@
 # -*- coding: utf-8 -*-
 r"""adb_ui.py —— 用 adb 可靠地操作 Android 畫面
 
+為什麼會有這支：
+    用 adb 操作別人的手機，曾經連續誤觸五次以上：誤入相片選擇器、拉出快速面板、
+    點錯選單。原因全都一樣：**用記憶中的座標盲點**。
 
-    這支把那天所有的教訓寫成可執行的規則，讓下一次不用靠運氣。
+    這支把那幾次的教訓寫成可執行的規則，讓下一次不用靠運氣。
 
 核心設計（每一條都對應一次真實的失敗）：
+    · 永遠「先看再點」—— 每次操作前重新讀畫面，不用上一次的座標
+    · 點完「再看一次」—— 確認畫面真的變了，沒變就報告失敗而不是繼續
+    · 開關比對「想要的狀態」才動作 —— 已經對了就不碰，避免點一下反而關掉
     · dump 前先刪舊檔 —— 否則 uiautomator 失敗時會讀到幾分鐘前的畫面
     · 用文字找元素，不用座標 —— 清單捲動位置每次都不同
 
@@ -22,16 +28,18 @@ r"""adb_ui.py —— 用 adb 可靠地操作 Android 畫面
 from __future__ import annotations
 
 import argparse
-import os
 import re
+import shutil
 import subprocess
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-ADB = Path(os.environ.get("LOCALAPPDATA", "")) / \
-    "Android" / "Sdk" / "platform-tools" / "adb.exe"
+import 裝置
+import utf8_output
+
+ADB = 裝置.ADB
 
 
 @dataclass
@@ -61,8 +69,8 @@ class UIError(RuntimeError):
 
 class UI:
     def __init__(self, serial: str | None = None, adb: Path | None = None):
-        self.adb = Path(adb) if adb else ADB
-        if not self.adb.exists():
+        self.adb = str(adb) if adb else ADB
+        if not shutil.which(self.adb):
             raise UIError(f"找不到 adb：{self.adb}")
         self.serial = serial or self._first_device()
 
@@ -75,7 +83,7 @@ class UI:
         raise UIError("沒有連線中的裝置")
 
     def _raw(self, *args: str, timeout: int = 30) -> str:
-        r = subprocess.run([str(self.adb), *args], capture_output=True,
+        r = subprocess.run([self.adb, *args], capture_output=True,
                            text=True, timeout=timeout, encoding="utf-8",
                            errors="replace", creationflags=_NO_WINDOW)
         return r.stdout or ""
@@ -88,7 +96,7 @@ class UI:
         """存一張截圖。有些畫面有 FLAG_SECURE，存出來會是全黑的——
         那不是螢幕關了，是防截圖，這種畫面不要盲點。"""
         path = Path(path)
-        r = subprocess.run([str(self.adb), "-s", self.serial,
+        r = subprocess.run([self.adb, "-s", self.serial,
                             "exec-out", "screencap", "-p"],
                            capture_output=True, timeout=60, creationflags=_NO_WINDOW)
         path.write_bytes(r.stdout)
@@ -196,7 +204,10 @@ class UI:
         time.sleep(wait)
 
     def scroll(self, direction: str = "down", amount: int = 1) -> None:
-        """安全捲動：起點不高於 y=2300、終點不低於 y=1000。"""
+        """安全捲動：起點的 y 不超過 2300、終點的 y 不小於 1000。
+        超出這個範圍會被系統當成「從邊緣拉」，叫出快速面板或觸發返回手勢。
+
+        ⚠ 座標是照 1440×3120 的手機抓的，螢幕小很多的機器要自己改。"""
         for _ in range(amount):
             if direction == "down":
                 self.sh("input", "swipe", "720", "2300", "720", "1200", "300")
@@ -226,6 +237,7 @@ class UI:
                    *, max_dist: int = 90) -> str:
         """把某一列的開關設成想要的狀態。
 
+        先比對現況：已經是想要的就不動 —— 避免「點一下反而關掉」。
         改完重新讀一次確認，回傳結果字串。
 
         max_dist：開關要跟文字在同一列（y 距離內），
@@ -292,4 +304,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     main()

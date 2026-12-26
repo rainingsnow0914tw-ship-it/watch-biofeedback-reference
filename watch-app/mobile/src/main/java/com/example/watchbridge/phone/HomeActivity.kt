@@ -21,10 +21,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-
+/**
+ * 「阿寶」手機畫面：聊天、今天、控制、問題單。畫面在 assets/home/index.html，這裡只做橋。
+ *
+ * 在手機上打的字，走跟手錶同一條路（記進 WearReceiver.SAID_FILE → 電腦來拿），阿寶的回話由 /say 另外記一份過來。
+ * 這樣電腦那邊只要認一個入口，不用管話是從錶還是從手機來的。
+ */
 class HomeActivity : Activity() {
     private lateinit var web: WebView
-    private var pendingMic: PermissionRequest? = null   
+    private var pendingMic: PermissionRequest? = null   // 即時語音：網頁正在等麥克風權限的那個請求
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(b: Bundle?) {
@@ -36,7 +41,7 @@ class HomeActivity : Activity() {
         web.overScrollMode = View.OVER_SCROLL_NEVER
         web.addJavascriptInterface(Bridge(), "Abao")
         web.settings.mediaPlaybackRequiresUserGesture = false
-        web.webChromeClient = object : WebChromeClient() {   
+        web.webChromeClient = object : WebChromeClient() {   // 即時語音：網頁要麥克風 → 有權限就給，沒有就問一次
             override fun onPermissionRequest(r: PermissionRequest) = runOnUiThread {
                 if (!r.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) r.deny()
                 else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) r.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
@@ -55,7 +60,7 @@ class HomeActivity : Activity() {
         web.loadUrl("file:///android_asset/home/index.html")
     }
 
-    /** 系統列透明、深色圖示（S26 深色模式下主題設定會被蓋回去，所以在畫面出來後再設一次） */
+    /** 系統列透明、深色圖示（有的手機在深色模式下會把主題設定蓋回去，所以在畫面出來後再設一次） */
     private fun bars() = window.decorView.post {
         window.isNavigationBarContrastEnforced = false
         @Suppress("DEPRECATION")
@@ -82,7 +87,7 @@ class HomeActivity : Activity() {
 
     inner class Bridge {
         @JavascriptInterface fun ready() = runOnUiThread { web.requestApplyInsets() }
-        /** 12-05 觸感互動：摸、搔、按住時震一下。pattern＝「震,停,震…」毫秒，最多 2 秒。 */
+        /** 觸感互動：摸、搔、按住時震一下。pattern＝「震,停,震…」毫秒，最多 2 秒。 */
         @JavascriptInterface fun buzz(pattern: String): Boolean = runCatching {
             val ms = pattern.split(",").mapNotNull { it.trim().toLongOrNull()?.coerceIn(0, 800) }.take(12)
             if (ms.isEmpty() || ms.sum() > 2000) return false
@@ -101,10 +106,10 @@ class HomeActivity : Activity() {
         }.isSuccess
         @JavascriptInterface fun pic(): String = runCatching { File(applicationContext.filesDir, "新圖.txt").readText() }.getOrDefault("")
         @JavascriptInterface fun home(): String = HomeData.read(applicationContext).toString()
-        /** 12-06 即時語音：電腦送來的通行證（有效兩小時，裡面帶著阿寶的記憶）、聊完的逐字稿、跟 OpenAI 交換連線資料。 */
+        /** 即時語音：電腦送來的通行證（很快就失效，裡面帶著阿寶的記憶）、聊完的逐字稿、跟 OpenAI 交換連線資料。 */
         @JavascriptInterface fun rt(): String = Voice.pass(applicationContext)
-        
-        //   通話中讓螢幕保持亮著、亮度調暗省電；掛斷就恢復。
+        // 螢幕逾時一關，Activity 就暫停、WebView 跟著停，麥克風和通話一起斷 ——
+        //   所以通話中讓螢幕保持亮著、亮度調暗省電；掛斷就恢復。
         @JavascriptInterface fun awake(on: Boolean) = runOnUiThread {
             val lp = window.attributes
             if (on) { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); lp.screenBrightness = 0.08f }
@@ -113,7 +118,7 @@ class HomeActivity : Activity() {
         }
         @JavascriptInterface fun rtLog(line: String): Boolean = Voice.log(applicationContext, line)
         @JavascriptInterface fun rtSdp(offer: String, key: String, model: String): String = Voice.sdp(applicationContext, offer, key, model)
-        /** 12-06 查東西：背景做完再叫網頁的 rtToolDone(id, 結果)，聊天不會卡住。 */
+        /** 查東西：背景做完再叫網頁的 rtToolDone(id, 結果)，聊天不會卡住。 */
         @JavascriptInterface fun rtTool(id: String, name: String, args: String): Boolean {
             Thread { val r = Voice.tool(applicationContext, name, args); js("window.rtToolDone&&rtToolDone(${JSONObject.quote(id)},${JSONObject.quote(r)})") }.start()
             return true
@@ -122,7 +127,7 @@ class HomeActivity : Activity() {
     }
 }
 
-
+/** 問題單、這週解讀、今天的單子：電腦定時送最新的來，順便把答案帶回去。只留在手機和家裡電腦。 */
 object HomeData {
     private const val DATA = "首頁.json"
     private const val ANS = "答案.json"
@@ -133,11 +138,11 @@ object HomeData {
     fun sync(ctx: Context, p: JSONObject): JSONArray {
         val ans = load(ctx, ANS); val keep = JSONObject(); val out = JSONArray()
         p.optString("pic").takeIf { it.isNotEmpty() }?.let { File(ctx.filesDir, "新圖.txt").writeText(it) }; p.remove("pic")
-        p.optJSONObject("rt")?.let { Voice.savePass(ctx, it) }; p.remove("rt")   // 12-06 即時語音通行證另外存，不跟首頁資料混
+        p.optJSONObject("rt")?.let { Voice.savePass(ctx, it) }; p.remove("rt")   // 即時語音通行證另外存，不跟首頁資料混
         val quiz = p.optJSONArray("quiz") ?: JSONArray()
         for (i in 0 until quiz.length()) {
             val t = quiz.optJSONObject(i)?.optString("t").orEmpty()
-            ans.optJSONObject(t)?.let { keep.put(t, it); if (System.currentTimeMillis() - it.optLong("at") > 120_000) out.put(it) }   
+            ans.optJSONObject(t)?.let { keep.put(t, it); if (System.currentTimeMillis() - it.optLong("at") > 120_000) out.put(it) }   // 按完兩分鐘才收：人可能還在打「其實是…」
         }
         save(ctx, DATA, p); save(ctx, ANS, keep)
         return out
@@ -154,7 +159,7 @@ object HomeData {
     }
 }
 
-
+/** 對話：使用者說的沿用 WearReceiver 的檔，阿寶說的另記一份。只留在手機裡。 */
 object Chat {
     private const val REPLY = "阿寶說的.jsonl"
 

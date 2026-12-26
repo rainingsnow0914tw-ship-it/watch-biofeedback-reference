@@ -1,18 +1,29 @@
-"""原始紀錄（生理資料/手錶橋接/<日>.jsonl，type=env）：
+"""環境 —— 手錶的環境光和氣壓，每分鐘一行 env 紀錄 → 「關燈了」「樓層變了」「天氣要變了」。
+
+原始紀錄（生理資料/手錶橋接/<日>.jsonl，type=env）：
   hpa / hpa_min / hpa_max / hpa_n   這一分鐘氣壓中位、最小、最大、筆數（1 Hz，應接近 60）
   lux / lux_min / lux_max / lux_n   這一分鐘最後一筆亮度、最小、最大、事件數（on-change：沒變就 0，不是沒量到）
 
-兩個偵測（規則寫死、附理由，不是模型）：
-          層數 = round(Δ / 0.36)；上升 = 氣壓降。配三星步數：那幾分鐘有步數 → 樓梯，沒有 → 電梯。
+偵測（規則寫死、附理由，不是模型）：
+  關燈了：連續 N 分鐘 lux < 門檻（預設 3 lux，房間關燈後床邊通常 0～2），而且前面 10 分鐘內曾 ≥ 門檻×5
+          （真的「變暗」，不是一直暗）。袖子蓋住也會暗，所以要配「錶很靜」才能當作要睡了；
+          這裡只回「什麼時候暗下來的」，算不算睡覺由呼叫的人決定。
+  樓層變了：氣壓在 ≤ 4 分鐘內變了 ≥ 0.30 hPa（一層樓 3 公尺 ≈ 0.36 hPa；天氣一小時變不到 1 hPa，所以「快」才是樓層）。
+          絕對氣壓不準（會漂、每顆差幾 hPa），只看差值。
+          層數 = round(Δ / 0.36)；上升 = 氣壓降。配三星步數：走得夠多 → 樓梯，沒走幾步 → 電梯，沒有步數資料 → 不知道。
+  天氣要變了：見 pressure_trend() 上面那段。
 
-      from 環境 import lights_off_at, floor_changes      哨兵用"""
+用法：python 環境.py [--hours 6] [--day 2026-01-05]     看表＋事件
+      from 環境 import lights_off_at, floor_changes      給別支用"""
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import json, statistics
-import sys
 from pathlib import Path
+
+import steps
+import utf8_output
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "生理資料" / "手錶橋接"
@@ -46,19 +57,19 @@ def load(day: str) -> list[dict]:
 
 
 def load_range(since: dt.datetime, until: dt.datetime) -> list[dict]:
-    days = sorted({(since + dt.timedelta(days=i)).strftime("%Y-%m-%d") for i in range((until.date() - since.date()).days + 1)})   # M27：跨多日逐日列
+    days = sorted({(since + dt.timedelta(days=i)).strftime("%Y-%m-%d") for i in range((until.date() - since.date()).days + 1)})   # 跨好幾天要逐日列，只列頭尾會漏掉中間那幾天
     return [r for d in days for r in load(d) if since <= r["dt"] <= until]
 
 
 def lights_off_at(rows: list[dict], dark_lux: float = DARK_LUX, minutes: int = DARK_MINUTES) -> list[dict]:
-    """ """
+    """回每一次「暗下來」：{t, lux_before, lux_after}。前面要曾經亮過（≥ dark_lux×5），之後連續 minutes 分鐘都暗。"""
     out = []
     i = 0
     while i < len(rows):
         r = rows[i]
         if r.get("lux", -1) < 0 or r["lux"] >= dark_lux:
             i += 1; continue
-
+        # 之後連續 minutes 分鐘都暗。看時間、不看筆數：相鄰兩筆差超過 2 分鐘就不算連續
         run = []
         for x in rows[i:]:
             if not (0 <= x.get("lux", -1) < dark_lux) or (run and (x["dt"] - run[-1]["dt"]) > dt.timedelta(minutes=2)):
@@ -81,7 +92,8 @@ def lights_off_at(rows: list[dict], dark_lux: float = DARK_LUX, minutes: int = D
 def floor_changes(rows: list[dict], steps_fn=None) -> list[dict]:
     """回每一次樓層變化：{t0, t1, delta_hpa, floors, direction, how}。
     掃描：以每一分鐘為起點，往後最多 FLOOR_WINDOW_MIN 分鐘，氣壓差 ≥ FLOOR_MIN_DELTA 就算一次；合併相鄰的。
-    steps_fn(t0, t1) → 那段三星步數（None = 不知道）；有步數 → 樓梯，0 → 電梯。"""
+    steps_fn(t0, t1) → 那段走了幾步（None = 不知道）。走得夠多是樓梯，沒走幾步是電梯；
+    沒有步數資料就說不知道，三星的明細大部分時段都沒有（見 steps.py）。"""
     pts = [(r["dt"], r["hpa"]) for r in rows if r.get("hpa", -1) > 0 and r.get("hpa_n", 0) >= 20]
     out = []
     i = 0
@@ -92,7 +104,7 @@ def floor_changes(rows: list[dict], steps_fn=None) -> list[dict]:
             t1, p1 = pts[j]
             if (t1 - t0) > dt.timedelta(minutes=FLOOR_WINDOW_MIN):
                 break
-            d = round(p1 - p0, 2)
+            d = round(p1 - p0, 2)   # 先四捨五入再比：1000 → 999.7 的浮點差是 0.29999…，直接比會漏判
             if abs(d) >= FLOOR_MIN_DELTA and (best is None or abs(d) > abs(best[2])):
                 best = (j, t1, d)
         if best is None:
@@ -108,10 +120,19 @@ def floor_changes(rows: list[dict], steps_fn=None) -> list[dict]:
         how = "不知道" if steps is None else ("樓梯" if steps >= 15 * floors else "電梯")
         out.append({"t0": t0, "t1": t1, "delta_hpa": round(d, 2), "floors": floors,
                     "direction": "上" if d < 0 else "下", "how": how, "steps": steps})
-        i = j
+        i = j   # 終點要能當下一段的起點，不然「上去又下來」的第二段會漏判
     return out
 
 
+# ─────────────── 氣壓看天氣 ＋ 每天爬幾層樓 ───────────────
+#
+# ⚠ 兩個坑：
+#   ① 樓層的影響比天氣大。十層樓就差 3.6 百帕，不先扣掉，坐一趟電梯就會被當成鋒面。
+#      → pressure_series 用 floor_changes 扣。
+#   ② 氣壓每天本來就會起落（大氣潮汐，幅度看緯度，大約 1～3 百帕）：
+#      上午和晚上十點左右最高，下午和凌晨四點左右最低。只看 3 小時，每天下午都會誤報要變天。
+#      → 主要看「跟 24 小時前同一時間比」，潮汐自己抵銷；沒有 24 小時資料時，6 小時要變 4 百帕以上才算（超過潮汐）。
+#   另外，變天不一定是氣壓下降：冷空氣過來的時候是上升。所以升降兩個方向都看。
 TREND_STRONG = 2.5   # 24 小時變這麼多＝明顯
 TREND_MILD = 1.5
 SHORT_STRONG = 4.0   # 沒有 24 小時資料時，6 小時內要變這麼多才算（大於潮汐）
@@ -143,7 +164,8 @@ def _hour_median(series, at: dt.datetime, half_min: int = 30):
 
 
 def pressure_trend(now: dt.datetime | None = None, rows: list[dict] | None = None) -> dict:
-    """ """
+    """回 {level, d24, d3, line}。level：明顯在掉／在掉／平穩／在升／明顯在升／看不出來。
+    這只是手上這支錶看到的趨勢，不是氣象預報。"""
     now = now or dt.datetime.now()
     if rows is None:
         rows = load_range(now - dt.timedelta(hours=30), now)
@@ -164,19 +186,20 @@ def pressure_trend(now: dt.datetime | None = None, rows: list[dict] | None = Non
         d = round(cur - b6, 1)
         level = "明顯在掉" if d < 0 else "明顯在升"
     else:
-        return {"level": "看不出來", "d24": None, "d3": d3, "line": "氣壓：還沒有 24 小時前的資料可比（每天本來就會起落 2～3 百帕，只看幾小時會誤判）"}
-    mean = {"明顯在掉": "一路在掉，可能要變天（低壓、鋒面或颱風靠近時會這樣）", "在掉": "有點在掉",
-            "平穩": "平穩", "在升": "有點在升", "明顯在升": "明顯在升，像冷空氣／東北季候風來了（常帶來降溫、下雨）"}[level]
+        return {"level": "看不出來", "d24": None, "d3": d3, "line": "氣壓：還沒有 24 小時前的資料可比（每天本來就會起落一兩百帕，只看幾小時會誤判）"}
+    mean = {"明顯在掉": "一路在掉，可能要變天（低壓或鋒面靠近時會這樣）", "在掉": "有點在掉",
+            "平穩": "平穩", "在升": "有點在升", "明顯在升": "明顯在升，可能有冷空氣或高壓過來"}[level]
     span = "24 小時" if d24 is not None else "6 小時"
     return {"level": level, "d24": d24, "d3": d3,
             "line": f"氣壓：{span}{'+' if d > 0 else ''}{d} 百帕（已扣掉上下樓），{mean}"}
 
 
 def daily_floors(day: str, rows: list[dict] | None = None, steps_fn=None) -> dict:
-    """ """
+    """那天上下幾層樓：floor_changes 加總，分上下、樓梯、電梯。
+    步數拿不到的那幾次算「不知道怎麼上下的」，不硬猜。"""
     if rows is None:
         rows = load(day)
-    ev = floor_changes(rows, steps_fn if steps_fn is not None else samsung_steps)
+    ev = floor_changes(rows, steps_fn if steps_fn is not None else steps.walked)
     d = {"次數": len(ev), "上": sum(x["floors"] for x in ev if x["direction"] == "上"),
          "下": sum(x["floors"] for x in ev if x["direction"] == "下"),
          "樓梯": sum(1 for x in ev if x["how"] == "樓梯"), "電梯": sum(1 for x in ev if x["how"] == "電梯"),
@@ -190,30 +213,6 @@ def daily_floors(day: str, rows: list[dict] | None = None, steps_fn=None) -> dic
     return d
 
 
-def samsung_steps(t0: dt.datetime, t1: dt.datetime):
-    """那段時間的三星步數（series/steps.jsonl，5 分鐘一桶）。桶跟區間有重疊就算進去。None = 檔不在。"""
-    f = ROOT / "生理資料" / "series" / "steps.jsonl"
-    if not f.exists():
-        return None
-    total = 0
-    try:
-        for line in f.read_text(encoding="utf-8").splitlines()[-3000:]:
-            try:
-                r = json.loads(line)
-            except Exception:
-                continue
-            if r.get("count", 0) > 800:
-                continue
-            a = dt.datetime.fromisoformat(r["start_time"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
-            b = dt.datetime.fromisoformat(r["end_time"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
-            lo, hi = max(a, t0), min(b, t1)
-            if hi > lo and b > a:
-                total += int(round(int(r.get("count", 0)) * (hi - lo).total_seconds() / (b - a).total_seconds()))
-    except Exception:
-        return None
-    return total
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=6.0)
@@ -223,7 +222,7 @@ def main():
     rows = load(a.day) if a.day else load_range(now - dt.timedelta(hours=a.hours), now)
     print(f"═══ 環境（光＋氣壓）：{a.day or f'最近 {a.hours:g} 小時'} ═══")
     if not rows:
-        print("  ⚠ 沒有 env 紀錄：錶要 code63 以上、資料要拉到電腦。沒紀錄≠沒事。"); return
+        print("  ⚠ 沒有 env 紀錄：手錶 app 要有這個功能、資料要拉到電腦。沒紀錄≠沒事。"); return
     print("  時刻   氣壓 hPa（最小–中位–最大，筆數）   亮度 lux（最後／最小～最大，事件）")
     last_print = None
     for r in rows:
@@ -241,13 +240,14 @@ def main():
     if not offs:
         print("    （沒有）")
     print("  樓層變了：")
-    fl = floor_changes(rows, samsung_steps)
+    fl = floor_changes(rows, steps.walked)
     for e in fl:
-        print(f"    {e['t0']:%H:%M}–{e['t1']:%H:%M}  氣壓 {e['delta_hpa']:+.2f} → {e['direction']}{e['floors']} 層，{e['how']}（步數 {e['steps']}）")
+        print(f"    {e['t0']:%H:%M}–{e['t1']:%H:%M}  氣壓 {e['delta_hpa']:+.2f} → {e['direction']}{e['floors']} 層，{e['how']}（步數 {'沒有資料' if e['steps'] is None else e['steps']}）")
     if not fl:
         print("    （沒有）")
     print("\n  一層樓 ≈ 0.36 hPa；幾分鐘內變 0.3 以上才算樓層，幾小時慢慢變是天氣。亮度 <3 lux 連續 3 分鐘＝暗。")
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     main()

@@ -25,7 +25,16 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-
+/**
+ * 📞 錶上的即時語音通話，手機這一半（錶那一半是 wear 的 Call.kt）。
+ *
+ * 路：錶錄音（16kHz、μ-law 壓成一半）→ 藍牙 ChannelClient「/call」→ 這裡 → WebSocket → OpenAI Realtime；
+ *     回來的聲音走同一條路回錶的喇叭。有設中轉站就經過它。
+ * 記憶的規矩跟手機畫面那版一樣，見 Voice.kt。
+ *
+ * 一格資料：[1 byte 種類][2 bytes 長度][內容]。種類 1＝聲音（μ-law 16kHz），2＝JSON 小紙條（狀態、掛斷、統計）。
+ * 錶上不開「阿寶電話」就完全不會跑。
+ */
 class CallReceiver : WearableListenerService() {
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         if (channel.path != WatchCall.PATH) return
@@ -39,6 +48,7 @@ object WatchCall {
     private const val LOG = "錶上通話紀錄.jsonl"
     private const val FRAME = 640              // 40ms @16k μ-law
     private const val LEAD_MS = 450L           // 聲音最多比「現在該播到哪」早送這麼多：插話時管子裡殘留的舊聲音才不會太長
+    private const val NO_PASS = "沒有能用的通行證了，要電腦再送一批過來"   // 送的那一支沒有附（做法在 docs/realtime-voice.md），不要說「等一下就會補」
     private const val IDLE_MS = 180_000L       // 三分鐘沒人講話就掛（省錢、省電、誤觸保險）
 
     @Volatile private var live: Session? = null
@@ -49,7 +59,7 @@ object WatchCall {
         live = Session(ctx.applicationContext, ch).also { s -> Thread({ s.run() }, "call-main").start() }
     }
 
-    // 12-09 實測：通行證（ek_）是一次性的，開過一通就作廢（OpenAI：「Ephemeral token already used」）。
+    // 實測：通行證（ek_）是一次性的，開過一通就作廢（OpenAI 回：「Ephemeral token already used」）。
     //   電腦每次多做幾張備用（pass.spares），這裡每通用一張、用過的記下來；剩幾張跟著 /home 同步回報，電腦看到快沒了就補。
     //   主要那張（pass.value）留給手機畫面的「聊」，備用的用完才動它。
     private fun tag(k: String) = k.takeLast(16)
@@ -89,7 +99,7 @@ object WatchCall {
         var curKey = ""
         var model = "gpt-realtime-2.1"
 
-        
+        // 播放進度：插話時要告訴模型「對方實際聽到哪裡」，它才不會以為整句都講完了
         @Volatile var item = ""
         @Volatile var itemSentMs = 0L
         @Volatile var itemFirstAt = 0L
@@ -104,7 +114,7 @@ object WatchCall {
 
         // 量測
         @Volatile var tStop = 0L
-        val latServer = JSONArray()   
+        val latServer = JSONArray()   // 伺服器說人講完了 → 第一包聲音到手機
         val latWatch = JSONArray()    // 錶：最後有聲音的那一格 → 第一格回覆聲音進喇叭
         var upBytes = 0L; var downBytes = 0L; var barge = 0; var turns = 0
         var inTok = 0L; var outTok = 0L; var inAudio = 0L; var outAudio = 0L; var cached = 0L; var inText = 0L; var outText = 0L
@@ -125,7 +135,7 @@ object WatchCall {
                 val pass = runCatching { JSONObject(Voice.pass(ctx)) }.getOrNull()
                 pending.addAll(keys(ctx))
                 if (pass == null || pending.isEmpty()) {
-                    end("通行證用完了（家裡電腦開著的話，十分鐘內會補新的）"); return
+                    end(NO_PASS); return
                 }
                 maxMs = pass.optLong("max_min", 20) * 60_000L
                 model = pass.optString("model", "gpt-realtime-2.1")
@@ -181,7 +191,7 @@ object WatchCall {
         fun note(j: JSONObject) {
             when (j.optString("t")) {
                 "hangup" -> end("聊完了 💜", tellWatch = false)
-                "interrupt" -> { bargeIn(); send(JSONObject().put("type", "response.cancel")); ctl(JSONObject().put("t", "state").put("s", "listening")) }   
+                "interrupt" -> { bargeIn(); send(JSONObject().put("type", "response.cancel")); ctl(JSONObject().put("t", "state").put("s", "listening")) }   // 在錶上點了阿寶的臉＝請它先停
                 "lat" -> latWatch.put(j.optInt("ms"))
                 "stat" -> { if (watchStat0 == null) watchStat0 = j; watchStat1 = j }
             }
@@ -203,10 +213,10 @@ object WatchCall {
                 }
                 "session.updated" -> if (!ready) {
                     ready = true
-                    
+                    // 讓模型知道這通是從手錶打來的，然後由它先開口 —— 聽到聲音就知道接通了。
                     send(JSONObject().put("type", "conversation.item.create").put("item", JSONObject().put("type", "message").put("role", "system")
                         .put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text",
-                            "（系統註：她這次是用手錶打給妳的，聲音從手錶的小喇叭出來，可能在外面、旁邊有人。每次回答更短一點，一兩句就好。現在先用一句很短的話接起來，像接電話一樣。）")))))
+                            "（系統註：這一通是對方用手錶打來的，聲音從手錶的小喇叭出來，人可能在外面、旁邊有人。每次回答更短一點，一兩句就好。現在先用一句很短的話接起來，像接電話一樣。）")))))
                     send(JSONObject().put("type", "response.create"))
                     ctl(JSONObject().put("t", "state").put("s", "listening"))
                 }
@@ -216,7 +226,7 @@ object WatchCall {
                     ctl(JSONObject().put("t", "state").put("s", "listening"))
                 }
                 "input_audio_buffer.speech_stopped" -> { tStop = System.currentTimeMillis(); lastVoiceAt = tStop
-                    ctl(JSONObject().put("t", "state").put("s", "thinking")) }   
+                    ctl(JSONObject().put("t", "state").put("s", "thinking")) }   // 人講完、阿寶還沒開口＝在想
                 "response.output_audio.delta" -> {
                     val id = e.optString("item_id")
                     if (id != item) { item = id; itemSentMs = 0; itemFirstAt = 0 }
@@ -227,7 +237,7 @@ object WatchCall {
                 "response.output_audio.done" -> audioDone = true
                 "conversation.item.input_audio_transcription.completed" -> {
                     val h = e.optString("transcript").trim()
-                    // 很短又沒有中文＝雜音（12-06 被聽成韓文、泰文）→ 不記
+                    // 很短又沒有中文＝多半是雜音（實測背景聲會被聽成韓文、泰文）→ 不記。⚠ 平常不講中文的話要改掉這條，不然短句全都不會留下
                     if (h.isNotEmpty() && (h.any { it in '一'..'鿿' } || h.length >= 12)) her = if (her.isEmpty()) h else "$her $h"
                 }
                 "response.output_audio_transcript.done" -> {
@@ -250,7 +260,7 @@ object WatchCall {
                         markUsed(ctx, curKey)
                         val old = ws
                         if (pending.isNotEmpty()) { connect(pending.removeAt(0), model); runCatching { old?.cancel() } }
-                        else end("通行證用完了（家裡電腦開著的話，十分鐘內會補新的）")
+                        else end(NO_PASS)
                     }
                 }
                 else -> if (t.isEmpty()) Unit

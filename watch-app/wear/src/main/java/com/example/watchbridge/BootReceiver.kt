@@ -5,7 +5,19 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
-
+/**
+ * 開機後自動把收集服務叫起來。
+ *
+ * 沒有這支的話，**手錶只要重開機一次，收集就永遠停在那裡**，一直到有人想到要點開 App 為止；
+ * 而且完全看不出來：錶面正常、圖示在、電量正常、沒有任何錯誤訊息。
+ * 重開機並不罕見：系統更新、沒電、卡住時手動重開。
+ * START_STICKY 擋不住這個 —— 那個只管「服務被系統殺掉」，重開機之後整個行程根本不存在。
+ *
+ * 也收 MY_PACKAGE_REPLACED：App 更新之後，系統一樣會把行程殺掉。
+ *
+ * ⚠️ 不保證一定會被叫到：App 裝好之後如果從來沒被打開過，會停在 stopped state，收不到任何廣播。
+ *    所以裝完之後**一定要手動開一次 App**，這條路才會生效。
+ */
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -22,11 +34,9 @@ class BootReceiver : BroadcastReceiver() {
         }.onFailure {
             // 這裡失敗最可能的原因是開機瞬間系統還在忙。
             //
-            // ⚠ 這裡本來寫「不做重試 —— 手機端的心跳監看會發現」。
-            //   **那個心跳監看不存在，是我編的**（2026-08-16 稽核抓到）。
-            //   現在誠實講：失敗就是失敗了，沒有人會發現。
-            //   之所以還是不做重試迴圈，是因為在 BroadcastReceiver 裡睡覺會被系統砍，
-            //   要做得對必須用 WorkManager —— 那是待辦，不是已經有的東西。
+            // ⚠ 失敗的時候錶這邊沒有第二道防線，要等有人點開 App；手機端的看門狗會發現「資料停了」，但它叫不動錶。
+            //   不做重試迴圈，是因為在 BroadcastReceiver 裡睡覺會被系統砍；
+            //   要做得對必須用 WorkManager —— 還沒做。
             Log.e(TAG, "開機啟動失敗", it)
         }
     }

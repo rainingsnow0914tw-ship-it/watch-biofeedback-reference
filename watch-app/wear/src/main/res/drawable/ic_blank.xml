@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-
+<!-- 錶面「進行中活動」的圖示：粉紅小腳印。它其實是「收集服務在跑」的狀態燈，
+     系統固定放在錶面下方、拿不掉（拿掉 OngoingActivity，收集就會被凍住）；點它會開「跟阿寶說」。
+     外圍畫滿黑圓：三星會在圖示後面墊一層白底。試過全透明，會變成淺灰圓盤；
+     紫圓白麥克風，會變成白底上的紫方塊；全黑，會剩一圈細灰邊。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"

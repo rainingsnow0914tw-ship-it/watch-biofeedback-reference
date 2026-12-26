@@ -15,7 +15,13 @@ import com.google.android.gms.wearable.Wearable
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-
+/**
+ * 「燈」：一開就切換家裡的燈。沒有按鈕、不用確認：打開這個畫面＝切換 —— 出門前手上都是東西，多一步都嫌多。
+ * 錶 → 藍牙 /lamp → 手機自己對燈下指令 → /lamp_reply 回來顯示結果。不靠家裡電腦（手機要在家裡 Wi-Fi 上）。
+ *
+ * exported=true ＋ LAUNCHER：三星的自訂按鍵／快速啟動手勢，只列得出能被外部啟動的入口。
+ * singleTask ＋ finishAndRemoveTask：每次打開都重做一次，不疊畫面、不留在最近工作列。
+ */
 class LampActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var label: TextView

@@ -1,8 +1,11 @@
 """BLE 深度診斷 —— 連上裝置，把它開放的東西全部列出來。
 
 跟 heartrate.py 的差別：
+    heartrate.py 只問一件事：有沒有心率服務。
+    這支問的是：它到底開放了什麼。
 
-    確認存在、訂閱成功、然後零資料，接著我就推論說
+    只問一件事很容易誤判。有一支手環查得到心率服務、訂閱也成功，資料卻一筆都沒來，
+    當下直接推論它沒有在量測 —— 那是猜的，沒有查證。
 
     真正該做的是把所有 GATT 服務、特徵值、屬性、
     以及每個可讀值的實際內容全部倒出來看。答案通常就在裡面：
@@ -14,9 +17,11 @@
     藍牙聯盟定義了一票標準服務，廠商只要有實作，
     任何程式都能直接讀，不需要官方 SDK：
         0x180D 心率　　0x180F 電池　　0x180A 裝置資訊
+        0x1809 體溫計　0x1822 脈搏血氧　0x181D 體重
 
 用法：
     python ble_probe.py                     # 掃描附近所有裝置
+    python ble_probe.py --auto              # 自動找附近的三星錶，再深度診斷它
     python ble_probe.py <MAC>               # 深度診斷某台
     python ble_probe.py <MAC> --listen 30   # 診斷後訂閱所有通知 30 秒"""
 
@@ -26,7 +31,12 @@ import asyncio
 import sys
 from datetime import datetime
 
-from bleak import BleakClient, BleakScanner
+try:
+    from bleak import BleakClient, BleakScanner
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError("要先裝 bleak：python -m pip install bleak", name=e.name) from None
+
+import utf8_output
 
 # 藍牙聯盟標準服務（16-bit 短碼會被展開成完整 UUID）
 KNOWN_SERVICES = {
@@ -204,8 +214,11 @@ async def probe(target, listen: int = 0) -> None:
 async def find_watch(seconds: int = 15):
     """自動找出附近的三星穿戴裝置，回傳 BLEDevice 物件（不是字串）。
 
+    為什麼不回傳 MAC 字串：
+        Wear OS 手錶用隨機化的位址廣播，
         位址每隔幾十秒就換一次，這是藍牙的隱私設計。
 
+        先掃描、記下 MAC、之後再拿那串 MAC 去連，
         必然失敗，錯誤訊息還是 DeviceNotFound，
         看起來像手錶消失了，其實是它換了門牌。
 
@@ -221,7 +234,7 @@ async def find_watch(seconds: int = 15):
     for addr, (dev, adv) in found.items():
         name = adv.local_name or dev.name or ""
         low = name.lower()
-
+        # 位址會換，只能靠廣播名稱認：三星的錶和手環會把型號寫在名字裡
         if any(k in low for k in ("galaxy watch", "watch5", "watch 5",
                                   "galaxy fit", "fit3", "fit 3")):
             uuids = {short(u) for u in (adv.service_uuids or [])}
@@ -270,6 +283,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

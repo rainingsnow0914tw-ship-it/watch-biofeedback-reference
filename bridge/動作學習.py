@@ -1,15 +1,30 @@
-"""存在錶的 files/motion_rec/<時間>_<標籤>.jsonl。這支負責後面全部：
+"""動作學習.py —— 教手錶認某一個人自己的動作。
+
+錶上「🎬 錄動作」（MotionLabActivity）錄下 acc／gyro／grav 三軌 50 Hz，
+存在錶的 files/motion_rec/<時間>_<標籤>.jsonl。這支負責後面全部：
 
     python 動作學習.py pull  [--serial <錶>]   # 從錶拉回 生理資料/動作錄音/
     python 動作學習.py look                     # 每段錄音的長度、筆數、切出幾次動作
     python 動作學習.py train [--depth 6]        # 訓練＋老實報準確率＋產生錶上的 MotionModel.kt
+    python 動作學習.py voice [--days 14]        # 用講的教動作：切出「開始」到「結束」那幾段
     python 動作學習.py selftest                 # 用假資料把整條管線跑一遍（不碰錶）
 
-    檔名 <時間>_voice.jsonl，這裡用時間對回那段的標籤。
+（產生出來的 MotionModel.kt 還沒有接進手錶 app，要用的話得自己呼叫 MotionModel.classify()。）
 
+用講的教動作：
+    每一種動作都做成選項會多到找不到，所以也可以用講的：開始做就說「我在吹頭髮」，做完說「好了」。
+    錶聽到這種句子會自己開 50 Hz 錄音（VoiceTeachPolicy.kt），檔名是 <時間>_voice.jsonl，
+    但它不知道這是什麼動作，標籤要從電腦這邊的事件檔 生理資料/動作教學.jsonl 用時間對回來。
+    那個檔要由你自己聽語音的那支程式寫（這個倉庫沒有附），一行一個事件：
+        {"t": "2026-01-05T21:00:20", "kind": "教動作", "phase": "開始", "label": "吹頭髮", "heard": "我在吹頭髮"}
+        {"t": "2026-01-05T21:06:00", "kind": "教動作", "phase": "結束"}
+    沒說好了就算 10 分鐘。voice 指令把每段的「每分鐘動作量、傾角、心跳、手溫」切出來存 生理資料/口頭教動作.jsonl，
+    同類標籤（吹頭髮／吹頭／吹头发）用「繁簡統一＋互相包含」合併。
+
+為什麼是「小決策樹 → 直接翻成 Kotlin if/else」而不是 TFLite：
     錶上只要算 19 個數字、跑十幾個 if，不用載入任何函式庫、幾乎不耗電、
     而且電腦和錶的算法一模一樣（特徵算法在下面 features() 與 MotionModel.kt 各寫一份，
-    準確率不夠才換 TFLite。
+    改一邊一定要改另一邊）。準確率不夠才換 TFLite。
 
 標籤（跟錶上 MotionLabActivity.OPTIONS 一致）：
     phone   拿手機看→放下（一段裡做 30 次，自動切成 phone_up／phone_down）
@@ -18,8 +33,9 @@
     typing  打字（連續型）
     writing 寫字（連續型）
     other   其他：不動、講話、比手勢（連續型，對照組）
-    bridge  橋式（次數型，回家再錄）
+    bridge  橋式（次數型）
 
+次數型的錄音裡，「兩次之間停著」的那幾秒不算那個動作 —— 用動作能量切出真正在動的段落，
 停著的段落丟掉（不當成 other，因為停的姿勢可能跟 other 很像，硬標會教壞）。"""
 from __future__ import annotations
 
@@ -32,23 +48,29 @@ import tarfile
 import io
 from pathlib import Path
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError("要先裝 numpy：python -m pip install numpy", name=e.name) from None
+
+import 裝置
+import utf8_output
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DATA = ROOT / "生理資料" / "動作錄音"
 KT_OUT = ROOT / "watch-app" / "wear" / "src" / "main" / "java" / "com" / "example" / "watchbridge" / "MotionModel.kt"
 REPORT = ROOT / "outputs" / "動作學習報告.md"
-ADB = Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe"
+ADB = 裝置.ADB
 PKG = "com.example.watchbridge"
 
 WIN_S = 2.0     # 一個判斷窗 2 秒
 HOP_S = 0.5     # 每 0.5 秒判一次
 REP_LABELS = {"phone", "drink", "stretch", "bridge"}
-EVENTS = ROOT / "生理資料" / "哨兵事件.jsonl"
+EVENTS = ROOT / "生理資料" / "動作教學.jsonl"      # 格式見檔頭
 BRIDGE = ROOT / "生理資料" / "手錶橋接"
 VOICE_OUT = ROOT / "生理資料" / "口頭教動作.jsonl"
-TEACH_MIN = 10
+TEACH_MIN = 10   # 跟錶上的 VoiceTeachPolicy.MAX_MS 一樣：沒說「好了」就算 10 分鐘
 CONT_LABELS = {"typing", "writing", "other"}
 GRAV = 9.80665
 
@@ -90,7 +112,7 @@ def load(path: Path) -> dict:
     for k, rows in tracks.items():
         a = np.array(rows, dtype=float) if rows else np.zeros((0, 4))
         if len(a):
-
+            # 不同感測器的時間基準可能不同（實測差過六小時）。
             # 起點差超過 10 秒＝基準不同 → 把這軌的起點對齊 acc。
             if abs(a[0, 0] - t0) > 10e9:
                 a[:, 0] = a[:, 0] - a[0, 0] + t0
@@ -134,6 +156,7 @@ def windows(rec: dict):
         t += HOP_S
 
 
+# ── 次數型：切出「真的在動」的段落 ───────────────────────────────
 def active_events(rec: dict, thr: float | None = None) -> tuple[list[tuple[float, float]], float]:
     """用陀螺儀大小（0.5 秒平滑）找出動作段。回傳 [(開始, 結束)], 門檻。"""
     gyr = rec["gyro"]
@@ -170,7 +193,7 @@ def label_windows(rec: dict):
     """回傳 [(開始秒, 特徵, 標籤)]。次數型只留跟動作段重疊 ≥ 50% 的窗。"""
     tag = rec["tag"]
     out = []
-    if tag not in REP_LABELS:   # 連續型；口頭教的動作（吹頭髮、馬桶上滑手機…）也當連續型
+    if tag not in REP_LABELS:   # 連續型；口頭教的動作（吹頭髮、摺衣服…）也當連續型
         for t, f in windows(rec):
             out.append((t, f, tag))
         return out
@@ -178,7 +201,7 @@ def label_windows(rec: dict):
     names = {}
     if tag == "phone":
         # 一段裡是 拿起、放下、拿起、放下…交替；第一個動作段＝拿起。
-
+        # ⚠ 只靠順序，沒有另外驗證：多切出一段，後面就整串顛倒。先用 look 看切出來的次數對不對。
         for i, (s, e) in enumerate(ev):
             names[(s, e)] = "phone_up" if i % 2 == 0 else "phone_down"
     else:
@@ -196,6 +219,7 @@ def label_windows(rec: dict):
     return out
 
 
+# ── 用講的教動作 ────────────────────────────────────────
 _S2T = str.maketrans("头发机厕马饭东书写电脑话讲们这时间刷着觉看衣服叠杯水喝", "頭髮機廁馬飯東書寫電腦話講們這時間刷著覺看衣服疊杯水喝")
 
 
@@ -204,13 +228,13 @@ def norm_label(s: str) -> str:
 
 
 def voice_classes(labels: list[str]) -> dict[str, str]:
-    """同類合併：繁簡統一後，互相包含就是同一類（吹頭／吹頭髮），類名取最短的那個。其餘交給腦。"""
+    """同類合併：繁簡統一後，互相包含就是同一類（吹頭／吹頭髮）。"""
     from collections import Counter
     canon: dict[str, str] = {}
     for lab in sorted({norm_label(x) for x in labels}, key=len):
         hit = next((c for c in set(canon.values()) if c in lab or lab in c), None)
         canon[lab] = hit or lab
-
+    # 類名：同一類裡最常說的那個，一樣多取長的（「吹頭髮」比「吹頭」好讀）
     cnt = Counter(norm_label(x) for x in labels)
     name = {}
     for g in set(canon.values()):
@@ -220,7 +244,7 @@ def voice_classes(labels: list[str]) -> dict[str, str]:
 
 
 def voice_sessions(events: Path = EVENTS, days: int = 14) -> list[dict]:
-    """哨兵事件裡的 教動作 開始／結束 → [{start, end, label, cls, how}]。沒結束的算 TEACH_MIN 分鐘。"""
+    """事件檔裡的 教動作 開始／結束 → [{start, end, label, cls, how}]。沒結束的算 TEACH_MIN 分鐘。"""
     import datetime as dt
     try:
         lines = events.read_text(encoding="utf-8").splitlines()
@@ -247,7 +271,7 @@ def voice_sessions(events: Path = EVENTS, days: int = 14) -> list[dict]:
                 out.append(open_)
             open_ = {"start": t, "label": r.get("label", "?"), "heard": r.get("heard", ""), "how": "沒說好了，算 10 分鐘"}
         elif r.get("phase") == "結束" and open_:
-            open_["end"] = min(t, open_["start"] + dt.timedelta(minutes=TEACH_MIN)); open_["how"] = "她說結束"
+            open_["end"] = min(t, open_["start"] + dt.timedelta(minutes=TEACH_MIN)); open_["how"] = "說了結束"
             out.append(open_); open_ = None
     if open_:
         open_["end"] = open_["start"] + dt.timedelta(minutes=TEACH_MIN)
@@ -266,11 +290,13 @@ def file_time(path: Path):
         return None
 
 
-VOICE_LEAD_S = 120
+VOICE_LEAD_S = 120   # 錶是一講完就開錄；電腦這邊記事件要等手機轉、聽懂那句話，通常晚 10～60 秒，斷線補送會更晚
 
 
 def voice_match(path: Path, sessions: list[dict] | None = None) -> dict | None:
-    """規則：檔案開錄時間落在 [那段開始 − 120 秒, 那段結束] 裡；有好幾段都符合就挑開始時間最近的。"""
+    """錶上的 <yyyyMMdd_HHmmss>_voice.jsonl → 對到事件檔裡說的那一句。
+    規則：檔案開錄時間落在 [那段開始 − 120 秒, 那段結束] 裡；有好幾段都符合就挑開始時間最近的。
+    對不到 → None：錶聽到「我在」就會開錄，但那句可能不是在教動作（例：「我在沙發上休息」）。"""
     t = file_time(path)
     if t is None:
         return None
@@ -291,7 +317,7 @@ def slice_minutes(start, end, bridge: Path = BRIDGE) -> dict:
     for day in sorted({start.date(), end.date()}):
         for f in bridge.glob(f"{day:%Y-%m-%d}*.jsonl"):
             if "_" in f.stem.split("-")[-1]:
-                continue
+                continue                  # 日期後面多一截的，是另一支錶的副本，不重複算
             with f.open(encoding="utf-8") as fh:
                 for line in fh:
                     if '"type":"motion"' not in line and '"type":"hr"' not in line and '"type":"skin_temp"' not in line:
@@ -320,7 +346,7 @@ def slice_minutes(start, end, bridge: Path = BRIDGE) -> dict:
 def cmd_voice(a):
     ses = voice_sessions(Path(a.events), a.days)
     if not ses:
-        print("還沒有口頭教的動作。她對錶說「阿寶，我在吹頭髮」，做完說「好了」，就會出現在這裡。")
+        print(f"還沒有口頭教的動作（讀的是 {a.events}，格式見檔頭）。")
         return
     waves, wave_of = {}, {}
     for p in recordings():
@@ -334,7 +360,7 @@ def cmd_voice(a):
         cut = slice_minutes(x["start"], x["end"], Path(a.bridge))
         mins = round((x["end"] - x["start"]).total_seconds() / 60, 1)
         out.append({"start": x["start"].isoformat(timespec="seconds"), "end": x["end"].isoformat(timespec="seconds"),
-                    "分鐘": mins, "label": x["label"], "類": x["cls"], "她說": x["heard"], "怎麼結束": x["how"],
+                    "分鐘": mins, "label": x["label"], "類": x["cls"], "說的話": x["heard"], "怎麼結束": x["how"],
                     "50Hz檔": wave_of.get(x["start"], []), **cut})
     if not a.dry:
         VOICE_OUT.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in out) + "\n", encoding="utf-8")
@@ -358,22 +384,20 @@ def cmd_voice(a):
 def find_watch(serial: str | None) -> str:
     if serial:
         return serial
-    out = subprocess.run([str(ADB), "devices"], capture_output=True, text=True).stdout
-    for line in out.splitlines()[1:]:
-        parts = line.split("\t")
-        if len(parts) == 2 and parts[1] == "device" and " " not in parts[0]:
-            model = subprocess.run([str(ADB), "-s", parts[0], "shell", "getprop ro.product.model"],
-                                   capture_output=True, text=True).stdout.strip()
-            if model.startswith("SM-L"):
-                return parts[0]
-    sys.exit("找不到手錶（adb devices 裡沒有 SM-L 開頭的裝置）")
+    try:
+        return 裝置.找("watch")
+    except 裝置.裝置不見了 as e:
+        sys.exit(str(e))
 
 
 def cmd_pull(a):
     s = find_watch(a.serial)
     DATA.mkdir(parents=True, exist_ok=True)
-    raw = subprocess.run([str(ADB), "-s", s, "exec-out", "run-as", PKG, "tar", "c", "files/motion_rec"],
-                         capture_output=True).stdout
+    r = subprocess.run([str(ADB), "-s", s, "exec-out", "run-as", PKG, "tar", "c", "files/motion_rec"], capture_output=True)
+    raw = r.stdout
+    if r.returncode or not raw:
+        sys.exit("讀不到錶上的動作錄音 —— 是「讀不到」，不是「沒有錄」："
+                 + (r.stderr.decode("utf-8", "replace").strip()[:200] or "沒有回任何東西"))
     n = 0
     with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
         for m in tf.getmembers():
@@ -414,7 +438,7 @@ def build_dataset():
         except ValueError:
             continue
         if r["tag"] == "voice?":
-            continue
+            continue   # 錶自己開錄了，但對不到是在教哪個動作 → 不拿來學
         rows = label_windows(r)
         if not rows:
             continue
@@ -428,9 +452,12 @@ def build_dataset():
 
 
 def cmd_train(a):
-    from sklearn.tree import DecisionTreeClassifier
-    from sklearn.ensemble import RandomForestClassifier
-    from sklearn.metrics import confusion_matrix
+    try:
+        from sklearn.tree import DecisionTreeClassifier
+        from sklearn.ensemble import RandomForestClassifier
+        from sklearn.metrics import confusion_matrix
+    except ModuleNotFoundError:
+        sys.exit("要先裝 scikit-learn：python -m pip install scikit-learn")
 
     X, y, g = build_dataset()
     if len(set(y)) < 2:
@@ -451,7 +478,7 @@ def cmd_train(a):
     lines += ["", f"- **小決策樹（深度 {a.depth}，錶上用這個）測試準確率：{acc_t:.1%}**",
               f"- 隨機森林（對照，太大不放錶上）：{acc_rf:.1%}",
               "- 測試方式：每段錄音的**最後 30%** 當考題，訓練時沒看過。只有一段錄音時這個分數偏樂觀，"
-              "要等她換天、換姿勢再錄一次才算真的準。", ""]
+              "要換一天、換個姿勢再錄一次，才算真的準。", ""]
     if te.any():
         cm = confusion_matrix(y[te], tree.predict(X[te]), labels=labels)
         lines.append("混淆表（列＝真的，欄＝錶猜的）")
@@ -587,5 +614,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    utf8_output.on()
     main()

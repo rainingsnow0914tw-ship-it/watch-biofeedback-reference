@@ -63,7 +63,7 @@ check("亂填 ans → 400", http("/chores/answer", W, {"task": "x", "ans": "mayb
 check("since 不是數字 → 400", http("/chores/inbox?since=abc", W)[0] == 400)
 
 # ── 派工 → 手機收到 ──
-now = dt.datetime(2026, 12, 9, 14, 0)
+now = dt.datetime(2026, 1, 5, 14, 0)
 t = C.add("喝水", now)
 did = C.tick(now)
 check("現在派 → 馬上送出", any("叫" in x for x in did), did)
@@ -71,6 +71,11 @@ st, inbox = http("/chores/inbox?since=0", W)
 item = inbox["items"][-1]
 check("手機收到：文字、選項", item["text"] == "🧺 喝水" and item["task"] == t["id"] and "出門了" in item["choices"], item)
 check("沒到下次時間不會重叫", not any("叫" in x for x in C.tick(now + dt.timedelta(minutes=5))))
+t0 = C.add("信箱沒開時派的", now); server.TOKENS["boss"] = "先換掉"          # 連得到、但進不去，跟信箱沒開一樣送不出去
+did = C.tick(now); server.TOKENS["boss"] = B
+check("送不出去 → 講出來，任務還在", any(t0["id"] in x and "失敗" in x for x in did) and C.load()["tasks"][-1]["n"] == 0, did)
+check("…信箱好了，下一圈馬上叫（不用等佔住的時間過去）", f"叫 {t0['id']} 第 1 次" in C.tick(now + dt.timedelta(seconds=10)))
+C.cancel(t0["id"], now)
 C.tick(now + dt.timedelta(minutes=31))
 st, inbox2 = http(f"/chores/inbox?since={item['id']}", W)
 check("沒打勾 30 分鐘後再叫，寫第 2 次", inbox2["items"] and inbox2["items"][-1]["text"] == "🧺 第 2 次：喝水", inbox2)
@@ -87,9 +92,9 @@ check("打勾之後不再叫", C.load()["tasks"][0]["status"] == "done")
 t2 = C.add("去超商買牛奶", now, at="15:00", kind="urgent", until="16:00")
 check("讀回時間和期限", C.plan_line(t2, now).startswith("好，15:00叫他：去超商買牛奶（16:00 前沒回"), C.plan_line(t2, now))
 check("15:00 前不送", not any(t2["id"] in x for x in C.tick(now + dt.timedelta(minutes=40))))
-C.tick(dt.datetime(2026, 12, 9, 15, 0))
+C.tick(dt.datetime(2026, 1, 5, 15, 0))
 http("/chores/answer", W, {"task": t2["id"], "ans": "cant", "reason": "店休息", "t_phone": 2})
-C.tick(dt.datetime(2026, 12, 9, 15, 1))
+C.tick(dt.datetime(2026, 1, 5, 15, 1))
 check("🙅 理由原話轉告", REP[-1] == "🙅 他說做不到：去超商買牛奶——「店休息」", REP[-1])
 
 # ── ⏰ 晚點 → 不吵派工的人，時間到再叫 ──
@@ -110,25 +115,26 @@ check("手機收到 cancel", last["task"] == t3["id"] and last["cancel"] is True
 # ── 期限過了 → 告訴派工的人 ──
 t4 = C.add("倒垃圾", now, until="14:30")
 C.tick(now)
-C.tick(dt.datetime(2026, 12, 9, 14, 31))
+C.tick(dt.datetime(2026, 1, 5, 14, 31))
 check("⌛ 期限過了告訴派工的人", REP[-1].startswith("⌛ 「倒垃圾」他沒回"), REP[-1])
 
 # ── 長期 ──
 try:
-    C.add("訂機票", now, kind="long"); check("long 沒期限要擋", False)
+    C.add("續約網路", now, kind="long"); check("long 沒期限要擋", False)
 except ValueError:
     check("long 沒期限要擋", True)
-check("long：>46 天每 3 天", C.long_gap(now, dt.datetime(2027, 2, 5)) == 72 * 60)
-check("long：25 天內每 12 小時", C.long_gap(dt.datetime(2027, 1, 20), dt.datetime(2027, 2, 5)) == 12 * 60)
+check("long：>46 天每 3 天", C.long_gap(now, dt.datetime(2027, 6, 30)) == 72 * 60)
+check("long：25 天內每 12 小時", C.long_gap(dt.datetime(2027, 6, 20), dt.datetime(2027, 6, 30)) == 12 * 60)
 
 # ── 睡覺不叫 ──
-t5 = C.add("關瓦斯", dt.datetime(2026, 12, 10, 2, 0))
-q = C.tick(dt.datetime(2026, 12, 10, 2, 0))
-check("00:00–09:00 不叫，而且講出來（不要只寫還沒到時間）", any("安靜時段" in x and "關瓦斯" in x for x in q), q)
-check("09:00 一到就叫", any(t5["id"] in x for x in C.tick(dt.datetime(2026, 12, 10, 9, 0))))
+t5 = C.add("關瓦斯", dt.datetime(2026, 1, 6, 2, 0))
+q = C.tick(dt.datetime(2026, 1, 6, 2, 0))
+check("23:00–07:00 不叫，而且講出來（不要只寫還沒到時間）", any("安靜時段" in x and "關瓦斯" in x for x in q), q)
+check("07:00 一到就叫", any(t5["id"] in x for x in C.tick(dt.datetime(2026, 1, 6, 7, 0))))
 
 # ── 同一分鐘派很多件也不撞號（以前 2 個字母，同一分鐘 4 件約 1% 會撞） ──
-ids = [C.add(f"測{k}", dt.datetime(2026, 12, 11, 10, 0))["id"] for k in range(200)]
+full = {"tasks": []}
+ids = [C._put(full, f"測{k}", dt.datetime(2026, 1, 7, 10, 0))["id"] for k in range(200)]
 check("同一分鐘派 200 件，編號都不一樣", len(set(ids)) == 200)
 
 # ── 投遞鑰匙：別人只能投，什麼都讀不到 ──
@@ -142,23 +148,60 @@ check("手機鑰匙不能投遞", http("/chores/drop", W, {"text": "x"})[0] == 4
 check("派工鑰匙也不能冒充投遞", http("/chores/drop", B, {"text": "x"})[0] == 401)
 check("投遞沒 text → 400", http("/chores/drop", D, {"at": "15:00"})[0] == 400)
 check("投遞亂填 kind → 400", http("/chores/drop", D, {"text": "x", "kind": "boss"})[0] == 400)
-st, r = http("/chores/drop", D, {"text": "買貓砂", "at": "10:30", "until": "12:00", "kind": "urgent", "from": "媽媽"})
+st, r = http("/chores/drop", D, {"text": "買貓砂", "at": "10:30", "until": "12:00", "kind": "urgent", "from": "家人"})
 check("投遞成功只回 id，不回任何內容", st == 200 and set(r) == {"ok", "id"}, r)
-http("/chores/drop", D, {"text": "訂機票", "kind": "long", "from": "媽媽"})      # long 沒期限 → 收不下
+http("/chores/drop", D, {"text": "續約網路", "kind": "long", "from": "家人"})      # long 沒期限 → 收不下
 REP.clear()
-when = dt.datetime(2026, 12, 11, 10, 0)
+when = dt.datetime(2026, 1, 7, 10, 0)
 did = C.tick(when)
 bk = [x for x in C.load()["tasks"] if x["what"] == "買貓砂"]
-check("派工電腦收下投遞：時間、期限、種類、來源", bk and bk[0]["at"] == "2026-12-11T10:30:00" and bk[0]["until"] == "2026-12-11T12:00:00"
-      and bk[0]["kind"] == "urgent" and bk[0]["src"] == "投遞：媽媽", bk)
-check("收下時告訴派工的人", any(x.startswith("📥 媽媽派來一件：好，10:30叫他：買貓砂") for x in REP), REP)
-check("收不下的也老實說", any("訂機票" in x and "收不下來" in x for x in REP), REP)
+check("派工電腦收下投遞：時間、期限、種類、來源", bk and bk[0]["at"] == "2026-01-07T10:30:00" and bk[0]["until"] == "2026-01-07T12:00:00"
+      and bk[0]["kind"] == "urgent" and bk[0]["src"] == "投遞：家人", bk)
+check("收下時告訴派工的人", any(x.startswith("📥 家人派來一件：好，10:30叫他：買貓砂") for x in REP), REP)
+check("收不下的也老實說", any("續約網路" in x and "收不下來" in x for x in REP), REP)
 check("投遞不會直接推到手機（10:30 前沒送）", not any("買貓砂" in i["text"] for i in http("/chores/inbox?since=0", W)[1]["items"]))
-C.tick(dt.datetime(2026, 12, 11, 10, 30))
+C.tick(dt.datetime(2026, 1, 7, 10, 30))
 check("到點照一般派工叫他", http("/chores/inbox?since=0", W)[1]["items"][-1]["text"] == "🧺 買貓砂")
 check("同一件投遞不會收兩次", len([x for x in C.load()["tasks"] if x["what"] == "買貓砂"]) == 1)
 
-# ── 長輪詢：手機等著，一有新家務馬上回（12-09 路人實測 44 秒太慢） ──
+# ── 時間帶時區（很多程式預設這樣寫）：不換掉的話，之後每一圈都會停在這一件，全部的家務都沒人叫 ──
+iso = "2026-01-16T09:30:00+09:00"; here = dt.datetime.fromisoformat(iso).astimezone().replace(tzinfo=None)
+http("/chores/drop", D, {"text": "澆花", "at": iso, "from": "家人"})
+C.tick(dt.datetime(2026, 1, 7, 10, 31))
+got = [x["at"] for x in C.load()["tasks"] if x["what"] == "澆花"]
+check("投來的時間帶時區 → 收下，換成這台電腦的時間", got == [here.isoformat()], (got, REP[-1:]))
+when = dt.datetime(2026, 1, 7, 10, 32)
+with C.book() as d:                                  # 假裝有兩件被手動改壞：一件的時間、一件的「幾分鐘再叫一次」
+    C._put(d, "時間壞掉", when)["next"] = iso
+    C._put(d, "間隔壞掉", when)["gap"] = "十分鐘"
+t6 = C.add("後面那件", when); did = C.tick(when)
+check("任務本裡有壞掉的 → 只跳過壞的、講出來，後面的照叫", sum("壞掉" in x and "跳過" in x for x in did) == 2 and f"叫 {t6['id']} 第 1 次" in did, did)
+C.tick(when + dt.timedelta(minutes=3))
+check("…壞的那件不會叫了才發現算不出下次（不然手機每兩分鐘響一次）", not any("間隔壞掉" in i["text"] for i in http("/chores/inbox?since=0", W)[1]["items"]))
+with C.book() as d:
+    d["tasks"] = [x for x in d["tasks"] if "壞掉" not in x["what"]]
+
+# ── 他按的某一個處理不了（這裡用「晚點幾分鐘」被手動改成中文）→ 跳過那一個，後面的照收 ──
+cfg0 = C.CONFIG.read_text(encoding="utf-8")
+C.CONFIG.write_text(json.dumps({**json.loads(cfg0), "later_min": "半小時"}), encoding="utf-8")
+http("/chores/answer", W, {"task": t6["id"], "ans": "later", "t_phone": 61}); http("/chores/answer", W, {"task": t6["id"], "ans": "done", "t_phone": 62})
+did = C.tick(when + dt.timedelta(minutes=4)); C.CONFIG.write_text(cfg0, encoding="utf-8")
+check("一個回答處理不了 → 跳過它，後面那個照收", any("later" in x and "跳過" in x for x in did) and next(x for x in C.load()["tasks"] if x["id"] == t6["id"])["status"] == "done", did)
+
+# ── report() 是給人換掉的：換成會上網的版本就可能失敗，不能因此停在那裡 ──
+def report_down(text): raise OSError("聊天軟體連不上")
+t7 = C.add("他會打勾的", when); C.tick(when); t8 = C.add("還要叫的", when, at="+2")
+http("/chores/answer", W, {"task": t7["id"], "ans": "done", "t_phone": 71})
+keep, C.report = C.report, report_down
+try:
+    did = C.tick(when + dt.timedelta(minutes=2))
+except Exception as e:
+    did = [f"整圈停掉：{type(e).__name__}"]
+C.report = keep
+check("他打勾了、但是傳話給派工的人失敗 → 勾有記到，其他家務照叫", next(x for x in C.load()["tasks"] if x["id"] == t7["id"])["status"] == "done"
+      and f"叫 {t8['id']} 第 1 次" in did, did)
+
+# ── 長輪詢：手機等著，一有新家務馬上回（以前手機每 30 秒問一次，試裝時實測平均晚 44 秒才跳） ──
 import time as _t
 since_now = max([0] + [i["id"] for i in http("/chores/inbox?since=0", W)[1]["items"]])
 got = {}
@@ -166,7 +209,7 @@ def phone_waits():
     t0 = _t.time(); st, r = http(f"/chores/inbox?since={since_now}&wait=10", W); got["s"] = _t.time() - t0; got["r"] = r
 th = threading.Thread(target=phone_waits); th.start()
 _t.sleep(1.0)
-C.add("長輪詢測試", dt.datetime(2026, 12, 12, 12, 0)); C.tick(dt.datetime(2026, 12, 12, 12, 0))
+C.add("長輪詢測試", dt.datetime(2026, 1, 8, 12, 0)); C.tick(dt.datetime(2026, 1, 8, 12, 0))
 th.join(15)
 check("長輪詢：派了 → 等著的手機 2 秒內就收到（不用等 10 秒）", got.get("s", 99) < 2.5 and got["r"]["items"], got.get("s"))
 check("長輪詢：派的那件在信箱裡", any(i["text"] == "🧺 長輪詢測試" for i in http(f"/chores/inbox?since={since_now}", W)[1]["items"]))

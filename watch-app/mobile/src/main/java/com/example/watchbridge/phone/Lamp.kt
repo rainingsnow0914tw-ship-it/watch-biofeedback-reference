@@ -11,7 +11,24 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 
-
+/**
+ * 家裡的 WiZ 燈：手機自己在家裡 Wi-Fi 上對燈下指令，不用電腦、不用雲端。
+ *
+ * 為什麼搬到手機：原本控燈走 錶 → 手機 → 家裡電腦 → 燈，電腦一關機燈就叫不動。
+ * 開關是最簡單的動作，所以由手機直接做：
+ *   錶（「燈」入口）→ 藍牙 /lamp → 這裡 → UDP 38899 → 燈。顏色、情境那些還是交給電腦。
+ *
+ * 協定：getPilot 問狀態、setPilot {"state":true|false} 開關。
+ * ⚠ 手機開著 VPN 的時候，socket 要綁在 Wi-Fi 那條網路上，不然封包會被送進 VPN、到不了燈。
+ *   有些 VPN 設成不可繞過，綁 Wi-Fi 會被系統拒絕（EPERM）——
+ *   那種情況程式沒辦法，要到 VPN App 的排除名單裡加上這支 App。
+ *
+ * 只做「切換」：有任何一顆亮著 → 全關；全暗 → 全開。
+ *
+ * 一個修過的坑：每次都用「這次有回話的那幾顆」蓋掉記得的名單的話，只要有兩顆剛好沒回（UDP 掉包、或燈正在忙），
+ *   名單就永久縮水，那兩顆再也不會被找回來。所以：
+ *   ①名單只增不減 ②沒回話的也照樣下指令 ③有缺就補問，還是缺就整段點名把名單補齊。
+ */
 object Lamp {
     private const val TAG = "WatchBridgePhone"
     private const val PORT = 38899
@@ -22,7 +39,7 @@ object Lamp {
         for (n in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(n) ?: continue
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue   // 11-13：VPN 那條也會帶 WIFI 標記（底層是 Wi-Fi），抓到它就會往 10.x 找燈、永遠摸不到
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue   // VPN 那條也會帶 WIFI 標記（底層是 Wi-Fi），抓到它就會往 VPN 的內網找燈、永遠摸不到
             val ip = cm.getLinkProperties(n)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress ?: continue
             return n to ip
         }
@@ -32,7 +49,7 @@ object Lamp {
     private fun known(ctx: Context): List<String> =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("ips", "").orEmpty().split(",").filter { it.isNotBlank() }
 
-    /** 名單只增不減：這次沒回話不代表那顆燈不在（11-26 事故）。上限 16 顆，免得整段點名認到別的 WiZ 裝置越積越多。 */
+    /** 名單只增不減：這次沒回話不代表那顆燈不在。上限 16 顆，免得整段點名認到別的 WiZ 裝置越積越多。 */
     private fun remember(ctx: Context, ips: Collection<String>) {
         val all = (known(ctx) + ips).toSortedSet()
         if (all.isNotEmpty()) ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("ips", all.take(16).joinToString(",")).apply()
@@ -83,7 +100,7 @@ object Lamp {
             if (silent.isNotEmpty() && st.isNotEmpty()) {         // 有幾顆沒回：補問一次（多半只是掉包）
                 st = st + ask(sock, silent, get, 500)
             }
-            // 11-26 實測：只防縮水不夠，已經縮成三顆的舊名單三顆都會回話，永遠不會去找另外兩顆。
+            // 只防縮水還不夠：已經縮水的舊名單，剩下那幾顆都會回話，永遠不會去找不見的那幾顆。
             //   → 每 12 小時至少整段點名一次（升級後第一次按也會），壞掉的名單會自己補回來。多花約 1.5 秒。
             val pref = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             val stale = System.currentTimeMillis() - pref.getLong("swept", 0L) > 12 * 3600_000L
@@ -96,7 +113,7 @@ object Lamp {
             remember(ctx, st.keys)
             val anyOn = st.values.any { it.optBoolean("state") }
             val set = if (anyOn) """{"method":"setPilot","params":{"state":false}}"""
-                      else """{"method":"setPilot","params":{"state":true,"dimming":100,"temp":5000}}"""   
+                      else """{"method":"setPilot","params":{"state":true,"dimming":100,"temp":5000}}"""   // 開＝白光、最亮
             val ips = (st.keys + mine).distinct()                 // 沒回話的也照樣下指令（它們可能只是沒來得及回）
             val done = HashSet<String>()
             for (round in 0 until 3) {                            // UDP 會掉包：沒回 success 的再送，最多三輪

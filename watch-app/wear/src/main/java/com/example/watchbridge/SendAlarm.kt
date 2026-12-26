@@ -7,7 +7,27 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
-
+/**
+ * 用系統鬧鐘叫傳送器，取代 java.util.Timer。
+ *
+ * ## 為什麼不能用 Timer
+ * **`java.util.Timer` 在 Doze 底下會被凍住**：它底層是 `Object.wait()`，系統一進休眠，
+ * 那條執行緒就停在那裡，時間到了也不會醒。
+ * 實測看到的樣子：本來 5 分鐘一次的傳送，積欠的三次擠在同一秒補完，然後 25 分鐘什麼都沒送；
+ * 拉長來看，手機收到的資料會落後到 60～75 分鐘才一次補上，正好對上系統輕度休眠的一小時上限。
+ *
+ * 症狀很陰險：**收資料完全正常**（那是感測器回呼，不靠計時器），服務也活著、前景通知也在，
+ * **只有「送」這件事間歇性停擺**，而且每次都會自己恢復 —— 看起來像網路不穩，其實是排程被凍。
+ *
+ * ## 為什麼 AlarmManager 可以
+ * `setAndAllowWhileIdle` 的鬧鐘由系統保管，**Doze 底下照樣會響**（深度休眠時大約九分鐘才准響一次，夠用）。
+ * 手機端的 StaleWatchdog 用的是同一招。
+ * 不用 `setExact`：Android 12 以上要 SCHEDULE_EXACT_ALARM 權限（要使用者手動開），而傳送早晚幾分鐘沒有差別。
+ *
+ * ## 為什麼一次醒來要送好幾塊
+ * 手錶每分鐘產生約 10～12 KB，一塊 180 KB 大約是 15 分鐘的量，單塊追得上新的，
+ * 但**積壓的舊資料就永遠追不完**。所以醒來一次就多送幾塊，直到送完或碰到預算上限。
+ */
 class SendAlarm : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -15,14 +35,12 @@ class SendAlarm : BroadcastReceiver() {
         // 診斷用：沒有這一行就分不出「receiver 沒被叫到」和「叫到了但沒動作」。
         Log.i(TAG, "鬧鐘響了，去叫收集服務")
 
-        // ⚠ 2026-08-17 02:07 立刻踩到的坑：**這裡不可以直接呼叫傳送器。**
+        // ⚠ **這裡不可以直接呼叫傳送器。**
         //
         //     `onReceive` 跑在**主執行緒**上，而 `Tasks.await()` 明文禁止在主執行緒呼叫：
         //         IllegalStateException: Must not be called on the main application thread
         //
-        //     實測日誌（第一次手動觸發就六連發）：
-        //         02:07:30.660 W 送不出去（IllegalStateException: Must not be called...）
-        //         02:07:31.082 W 送不出去（IllegalStateException: Must not be called...）
+        //     實測：第一次手動觸發，連續六次全部是這個例外。
         //
         //     **這個 bug 比它要修的那個更嚴重**：失敗不推進 offset，
         //     所以資料會一直累積、**永遠送不出去**，而 app 看起來完全正常

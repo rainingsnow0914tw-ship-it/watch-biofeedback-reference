@@ -13,17 +13,18 @@ import com.google.android.gms.wearable.WearableListenerService
 import java.io.File
 
 /**
- * 📦 藍牙更新（2026-12-06 code120，☎️ 手錶總機）。
+ * 📦 藍牙更新。
  *
- * 無線偵錯靠錶的 Wi-Fi，錶的 Wi-Fi 很愛睡 → 十幾二十次才連上一次。改走本來就穩的藍牙資料層：
- *   電腦（USB）→ 手機 App → ChannelClient「/apk」→ 這裡收檔 → 系統安裝程式跳確認 → 她在錶上按「安裝」。
+ * 為什麼：無線偵錯要靠錶的 Wi-Fi，而錶為了省電常常把它關掉，每次更新都要先重試很多次才接得上。所以改走一直連著的藍牙資料層：
+ *   電腦（USB）→ 手機 App → ChannelClient「/apk」→ 這裡收檔 → 系統安裝程式跳確認 → 人在錶上按「安裝」。
+ * 手機那一半是 phone/WatchUpdate.kt，電腦那一半是 bridge/install_watch.sh。
  *
  * 安全（沒有 adb 那種配對，所以門要比 adb 小）：
- *   ① 只收自己的套件名（com.example.watchbridge），別的 APK 一律丟掉；
+ *   ① 只收自己的套件名（com.example.watchbridge）和自己的錶面（FACE_PKG），別的 APK 一律丟掉；
  *   ② Android 本身只讓「同一把簽章」的 APK 覆蓋更新；
- *   ③ 一定要她在錶上親手按「安裝」，這裡不會自己裝。
- * 第一次要允許「安裝不明應用程式」：adb 那次順手 `appops set com.example.watchbridge REQUEST_INSTALL_PACKAGES allow`，
- *   或第一次跳出來時讓她在錶上按允許。
+ *   ③ 一定要戴錶的人在錶上親手按「安裝」，這裡不會自己裝。
+ * 第一次要允許「安裝不明應用程式」：接著 adb 時順手 `appops set com.example.watchbridge REQUEST_INSTALL_PACKAGES allow`，
+ *   或第一次跳出來時在錶上按允許。
  */
 class UpdateService : WearableListenerService() {
     override fun onChannelOpened(channel: ChannelClient.Channel) {
@@ -49,6 +50,7 @@ object Update {
     const val TAG = "WatchUpdate"
     const val PATH = "/apk"
     private const val PREF = "update"
+    /** 自己做的錶面是另一支 App（不在這個倉庫裡）；沒有錶面的話，這個名字用不到。 */
     const val FACE_PKG = "com.example.abaocatface"
 
     fun file(ctx: Context) = File(ctx.cacheDir, "update.apk")
@@ -70,10 +72,7 @@ object Update {
             val t = longArrayOf(0, 600, 200, 600, 250, 120, 100, 120, 100, 120)
             val amp = intArrayOf(0, 255, 0, 255, 0, 255, 0, 255, 0, 255)
             val fx = android.os.VibrationEffect.createWaveform(t, amp, -1)
-            if (android.os.Build.VERSION.SDK_INT >= 33)
-                v.vibrate(fx, android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_ALARM).build())
-            else @Suppress("DEPRECATION")
-                v.vibrate(fx, android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build())
+            Buzzer.vibrate(v, fx, alarm = true)
         }.onFailure { Log.w(TAG, "更新震動失敗：$it") }
         if (VoicePrefs.quiet(ctx) || VoicePrefs.systemQuiet(ctx)) return     // 安靜模式／勿擾：只震不響
         Thread {
@@ -99,7 +98,7 @@ object Update {
         runCatching {
             if (!f.exists() || f.length() < 100_000) { note(ctx, "檔案不完整（${f.length()} bytes），不裝"); return }
             val info = ctx.packageManager.getPackageArchiveInfo(f.path, 0)
-            // 12-09 code136：除了自己，也收我們自己的錶面（com.example.abaocatface）——以前錶面只能靠無線偵錯裝。其他套件一律丟掉。
+            // 除了自己，也收自己的錶面，不然錶面只能靠無線偵錯裝。其他套件一律丟掉。
             val pkg = info?.packageName
             if (pkg != ctx.packageName && pkg != FACE_PKG) { note(ctx, "不是阿寶的 App（$pkg），丟掉"); f.delete(); return }
             val pi = ctx.packageManager.packageInstaller
@@ -115,12 +114,12 @@ object Update {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
                 s.commit(pending.intentSender)
             }
-            note(ctx, "收好了（${if (pkg == FACE_PKG) "錶面 " else ""}${f.length() / 1024} KB，code ${info!!.longVersionCode}），請她在錶上按安裝")
+            note(ctx, "收好了（${if (pkg == FACE_PKG) "錶面 " else ""}${f.length() / 1024} KB，code ${info!!.longVersionCode}），請在錶上按安裝")
         }.onFailure { note(ctx, "安裝準備失敗：$it") }
     }
 }
 
-/** 系統安裝程式的回報：要她確認 → 打開確認畫面；其他結果記下來（Diag status 的 update_last 看得到）。 */
+/** 系統安裝程式的回報：要人確認 → 打開確認畫面；其他結果記下來（Diag status 的 update_last 看得到）。 */
 class UpdateResult : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (val st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
@@ -129,16 +128,16 @@ class UpdateResult : BroadcastReceiver() {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    
+                    // 更新要人親手按一下才會裝，錯過就等於沒送到。所以這個訊號要夠強、不看螢幕也認得出來：
                     //   ① 專屬震動（長-長-短短短，全力道，鬧鐘類別不被勿擾擋）＋一聲鈴；
-                    //   ② 高優先通知帶 full-screen intent：螢幕暗著時 startActivity 會被背景限制擋掉（12-08 坑二），通知這條路系統會放行，點了也能開；
+                    //   ② 高優先通知帶 full-screen intent：螢幕暗著時 startActivity 會被背景限制擋掉，通知這條路系統會放行，點了也能開；
                     //   ③ 開不開得起來分開記，不再一律寫「已跳出」。
                     Update.ring(ctx)
                     val viaNote = runCatching { Update.notifyInstall(ctx, confirm) }.isSuccess
                     val opened = runCatching { ctx.startActivity(confirm) }
                     Update.note(ctx, when {
-                        opened.isSuccess -> "已跳出安裝確認，等她按"
-                        viaNote -> "已跳出安裝確認，等她按（直接開被擋：${opened.exceptionOrNull()?.javaClass?.simpleName}，改由通知帶出）"
+                        opened.isSuccess -> "已跳出安裝確認，等人按"
+                        viaNote -> "已跳出安裝確認，等人按（直接開被擋：${opened.exceptionOrNull()?.javaClass?.simpleName}，改由通知帶出）"
                         else -> "打不開確認畫面：${opened.exceptionOrNull()}"
                     })
                 }

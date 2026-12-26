@@ -12,7 +12,21 @@ import com.samsung.android.service.health.tracking.data.PpgType
 import com.samsung.android.service.health.tracking.data.ValueKey
 import org.json.JSONObject
 
-
+/**
+ * 三星 Health Sensor SDK —— 皮膚溫度、心跳間隔（IBI）、加速度，還有要人按著量的心電圖與體組成。
+ *
+ * 為什麼要有這一層：心率、步數用公開的 Health Services 就有；
+ * 但**皮膚溫度和心跳間隔，只有走三星自己的 SDK 才拿得到**，而睡眠、壓力、恢復這類判讀靠的正是這兩樣。
+ *
+ * 說明頁沒有把每個型別有哪些 ValueKey 列全，以 .aar 裡實際有的為準（Android Studio 點進類別就看得到）。
+ *
+ * ⚠️ 前提：手錶要開「Health Sensor Service 開發者模式」，否則連線會被 SDK_POLICY 擋下來
+ *     （App 的簽章沒有在三星那邊登記）。自己開發、自己戴，這樣就夠；要給別人用，得走三星的合作夥伴申請。
+ * ⚠️ .aar 不在倉庫裡，要自己到三星的開發者網站下載，放進 wear/libs/。
+ *
+ * ⚠️ 醫療免責（SDK 的授權條款也這樣要求）：這些數字**不得用於診斷、治療或任何醫療判斷**。
+ *     皮膚溫度尤其不是體溫，只看自己跟自己比的趨勢。
+ */
 class SamsungSensors(private val ctx: Context) {
 
     /** 回報給畫面／logcat 的單一出口，讓上層不用認識三星的型別。 */
@@ -22,10 +36,10 @@ class SamsungSensors(private val ctx: Context) {
 
     private val motion = MotionMeter()
     private var lastIdleWrite = 0L
-    // 11-02 code71：量到心跳時不再每包寫一行，攢 15 秒寫一包（藍牙 Tx 佔 35% 時間，九成是我們的 hr_ibi）。
-    // 每一小段的起點留在 seg：[[sensor_t, 這段幾拍], …]，電腦端 ibi_windows 拆回原樣算 HRV，空檔不會被藏起來。
+    // 量到心跳時不要每包寫一行，攢 15 秒寫一包：實測藍牙有 35% 的時間在傳東西，九成都是這一項。
+    // 每一小段的起點留在 seg：[[sensor_t, 這段幾拍], …]，電腦端 ibi_windows.py 拆回原樣算 HRV，空檔不會被藏起來。
     private val ibiBuf = mutableListOf<Long>()
-    // 11-03 Ultra 2 第一晚：心率每秒都有，可是每小時只剩 55～124 拍 IBI 是 status 0。
+    // 換了一支新錶之後，心率每秒都有，可信的心跳間隔（status 0）卻少了很多。
     // 分不出「錶帶鬆、真的不準」還是「新錶標得比較嚴」→ 原始每一拍＋三星的狀態也一起存，ibi（只有可信的）不變。
     private val rawBuf = mutableListOf<Long>()
     private val rawStBuf = mutableListOf<Int>()
@@ -85,11 +99,10 @@ class SamsungSensors(private val ctx: Context) {
                 // 這裡最常見的是 SDK_POLICY —— 手錶沒開開發者模式。
                 // 一定要把 errorCode 印出來，否則會以為是「不支援」而白白換路線。
                 Log.e(TAG, "三星 SDK 連不上 errorCode=${e.errorCode} ${e.message}")
-                // ⚠ 這一筆非寫不可（2026-08-16）。
+                // ⚠ 這一筆非寫不可。
                 //
-                //   三星官方文件原話：開發者模式「is not intended for app users.
-                //   Do not share the developer mode guide with app users.」
-                
+                //   開發者模式是給開發用的，三星的文件也說它不是給一般使用者開的 ——
+                //   但在簽章登記核准之前，錶只能靠這個模式跑。
                 //
                 //   而它一旦被關掉（恢復原廠、重新配對、Health Sensor Service 被重裝），
                 //   **IBI 與皮膚溫度就直接消失** —— 心率照收、動作量照收、
@@ -105,23 +118,25 @@ class SamsungSensors(private val ctx: Context) {
         service = HealthTrackingService(listener, ctx).also { it.connectService() }
     }
 
-    
+    /**
+     * 只開「這支錶真的支援」的那幾種，而且只開連續型的。
+     * 隨選型（體組成、心電圖）一次只能開一個，又要人主動按著電極，不適合在背景長跑，另外做（見 startProbe）。
+     */
     private fun startWanted() {
         val wanted = listOf(
             HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS,
             HealthTrackerType.HEART_RATE_CONTINUOUS,
-            // ⚠ 2026-08-16：加速度計**搬回這裡**。這是撤回我自己前一天的「優化」。
+            // ⚠ 加速度計走這條（三星 SDK，25 Hz），不走 Android 的 SensorManager（見 MotionSampler）。
             //
-            //   2026-08-15 我把它換成 Android 的 SensorManager（5 Hz），
-            //   理由是省電（5.5%/小時 → 想省成 3%）。當晚看起來很成功：
-            //   取樣數從 1496 掉到 300，螢幕關著實測 4 分鐘不漏。
+            //   中間試過換成 SensorManager、5 Hz，理由是省電（5.5%/小時 → 想省成 3%）。
+            //   當下看起來很成功：取樣數從 1496 掉到 300，螢幕關著實測 4 分鐘不漏。
             //
             //   **但那個 4 分鐘測試是在 CPU 醒著的情況下做的。**
-            //   隔天分析整晚資料才發現：
+            //   分析整晚的資料才發現：
             //       人不動 → CPU 睡 → 感測器交付被節流
             //       安靜時**每分鐘只收到 34 筆**（目標 300），87% 的分鐘不足 60 筆
             //       而同一支錶放在充電座上收滿 374 筆（CPU 沒睡）
-            //   —— **最需要精度的時候取樣最爛**，整晚的睡眠資料全是廢的。
+            //   —— **最需要精度的時候取樣最爛**，整晚的睡眠資料全部不能用。
             //
             //   試過用 maxReportLatencyUs 硬體批次救，**救不回來**。查硬體才知道：
             //       LSM6DSO Accelerometer | FIFO=(300,300) | minRate=6.25Hz | **non-wakeUp**
@@ -129,22 +144,21 @@ class SamsungSensors(private val ctx: Context) {
             //   實測開了批次之後 5 分鐘產出 **0 筆**窗口，比原本更糟。
             //
             //   三星這條路雖然吃電，但它**連續好幾晚穩定給 1490 筆/分鐘**，
-            
-            //   而**睡眠正是這個專案的核心時段**。
+            //   睡著的時候也一樣 —— 而**睡眠正是這套東西的核心時段**，電可以每天充，漏掉的那一晚補不回來。
             //
             //   教訓：**省電的優化，要在「最省電的情境」下驗證，不是在插著線的情境。**
             HealthTrackerType.ACCELEROMETER_CONTINUOUS,
-            // 血氧刻意不放這裡 —— 2026-08-12 實測：SPO2 會霸佔整顆 PPG 感測器。
+            // 血氧刻意不放這裡 —— 實測：SPO2 會霸佔整顆 PPG 感測器。
             // 開了它之後 25 秒內灌了 2656 筆，而心率／IBI／皮膚溫度**全部歸零**，
             // 接著血氧自己也開始回 status=-6。
             // 官方文件只寫「on-demand 一次只能開一個」，沒說它會把連續型的一起餓死。
-            
+            // 所以血氧只能做成「使用者主動量一次」，不能常駐。
         )
         // 沒開的：
         //   EDA_CONTINUOUS       這台錶硬體就沒有（已用 dumpsys sensorservice 查證）
         //   ACCELEROMETER / PPG  取樣率 25Hz 以上，開了會把日誌灌爆，
         //                        等資料能存進電腦再開，否則只是製造垃圾
-        
+        //   ECG / BIA            要手指按著錶框，不能背景跑（見 startProbe）
         for (type in wanted) {
             if (type !in supported) {
                 Log.w(TAG, "$type 這台錶不支援，跳過")
@@ -183,9 +197,9 @@ class SamsungSensors(private val ctx: Context) {
                 // 皮膚溫度單看沒有意義，環境溫度是它的對照組 —— 冷氣房裡手涼
                 // 不代表發燒退了。所以兩個一起記，之後才有辦法校正。
                 // ⚠ 一定要用 p.getTimestamp()，不能用「收到的當下」。
-                // 2026-08-13 實測：三星是**一批一批**送皮膚溫度的，
-                // 26 筆不同的溫度值全部被蓋上同一秒（11:53:43）。
-                // 這跟前一晚 logcat 那個坑是同一種病：
+                // 實測：三星是**一批一批**送皮膚溫度的，
+                // 有一次 26 筆不同的溫度值全部被蓋上同一秒。
+                // 拿 logcat 的時間當量測時間，也是同一種病：
                 // **用「收到的時間」而不是「量測的時間」**，資料看起來好好的但全錯。
                 onTemp?.invoke(skin, air)
                 onRecord?.invoke("skin_temp") {
@@ -206,7 +220,7 @@ class SamsungSensors(private val ctx: Context) {
                 // status != 1 代表沒量到（多半是沒戴）。那種情況它照樣每秒送一筆，
                 // 一天就是 86400 筆「什麼都沒有」—— 會把硬碟塞滿垃圾，
                 // 而且之後分析時要一直濾掉。
-                
+                // 但也不能完全不記：**「錶被脫下來了」本身就是要知道的事**。
                 // 折衷：量到就每筆都記，沒量到就每分鐘記一筆。
                 val now = System.currentTimeMillis()
                 if (st == 1) {
@@ -228,11 +242,10 @@ class SamsungSensors(private val ctx: Context) {
                         put("sensor_t", p.timestamp)   // 同上：量測時間，不是收到時間
                     }
                 }
-                // ⚠ 2026-08-25 補：本來這裡只印 `good`（濾過的），
-                //   於是「三星沒送 IBI」跟「我們自己濾光了」在 log 上長得一模一樣。
-                //   九天下來 99% 的記錄 IBI 是空的，而我**分不出是哪一種** ——
-                //   又是同一隻病：儀器本身看不見自己的盲點。
-                //   現在把原始筆數與 status 值一起印，一眼就分得出來。
+                // ⚠ 原始筆數與 status 值要一起印。只印 `good`（濾過的）的話，
+                //   「三星沒送 IBI」跟「我們自己濾光了」在 log 上長得一模一樣 ——
+                //   有一陣子 99% 的紀錄 IBI 是空的，卻**分不出是哪一種**。
+                //   儀器看不見自己的盲點，就要把濾掉之前的也印出來。
                 "HRV HR=$hr status=$st IBIraw=${ibi.orEmpty().size} " +
                     "IBIgood=${good.size} st=${ibiSt.orEmpty().joinToString(",")} " +
                     "IBI=${good.joinToString(",")}"
@@ -250,14 +263,14 @@ class SamsungSensors(private val ctx: Context) {
                     put("activity", (w.activity * 100).toInt() / 100.0)
                     put("peak", (w.peak * 100).toInt() / 100.0)
                     put("still_ratio", (w.stillRatio * 1000).toInt() / 1000.0)
-                    // 2026-10-22 姿態（code62）：同一批取樣的平均重力方向，零額外耗電。
+                    // 姿勢：同一批取樣的平均重力方向，零額外耗電。
                     //   tilt 0°＝錶面朝上平放（桌上）、~60～90°＝手腕自然垂著、180°＝面朝下。
                     //   桌上的錶 tilt 幾乎不變；手上的錶就算很靜也會慢慢飄。下游配心率／皮膚溫判「放桌上」。
                     put("g", org.json.JSONArray().put((w.gx * 100).toInt() / 100.0).put((w.gy * 100).toInt() / 100.0).put((w.gz * 100).toInt() / 100.0))
                     put("tilt", (w.tiltDeg * 10).toInt() / 10.0)
                     put("sensor_t", p.timestamp)
-                    // ⚠ 版本標記非帶不可。2026-08-15/16 三天內動作量換過三種取樣方式，
-                    //   尺度全都不同。沒有這個欄位，之後算基線會把三種混在一起，
+                    // ⚠ 版本標記非帶不可。動作量換過好幾種取樣方式（見下面的 MV），
+                    //   尺度全都不同。沒有這個欄位，之後算基線會把幾種混在一起，
                     //   而且**算出來的東西看起來完全正常**。
                     put("mv", MV)
                     // 取樣不足的那一分鐘，數值會被灌大（相鄰兩筆隔更久、差更大）。
@@ -281,12 +294,25 @@ class SamsungSensors(private val ctx: Context) {
         }
     }.getOrNull()
 
-    
     // ── 隨選體溫 ────────────────────────────────────────────────
     private var 隨選溫度: HealthTracker? = null
     private var 隨選開始 = 0L
 
-    
+    /**
+     * **立刻要一筆皮膚溫度**，不等連續型的下一批。
+     *
+     * 為什麼需要：兩邊的步調差太多。實測 45 分鐘，心率 2689 筆（約每秒一筆），皮膚溫度只有 28 筆，
+     * 而且擠成三批，兩批之間可以空 35 分鐘。空窗要是正好蓋住「戴上錶」那一刻，
+     * 手上就只有一筆戴上之前的溫度，卻要拿它判斷現在有沒有戴著。
+     * **這不是門檻調不好，是拿兩個步調不同的東西互相對照。**
+     * 所以解法不是把溫度的有效期拉長去遷就它，而是需要的時候直接去要一筆（錶要支援 SKIN_TEMPERATURE_ON_DEMAND）。
+     *
+     * ⚠ 為什麼做得這麼短命：隨選型會霸佔整顆感測器，把連續型的全部餓死（見 startWanted 裡血氧那段）。
+     * 所以**拿到第一筆就立刻關掉**，另外有逾時保險（sweepTempNow）；
+     * 呼叫的人還要自己限制頻率（見 CollectorService 的 TEMP_ASK_COOLDOWN_MS）。
+     *
+     * @return true 表示有送出請求，不保證拿得到
+     */
     fun requestTempNow(): Boolean {
         if (HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND !in supported) return false
         if (隨選溫度 != null) return false          // 已經有一個在跑，不疊
@@ -321,7 +347,7 @@ class SamsungSensors(private val ctx: Context) {
         return true
     }
 
-    /** 關掉隨選體溫。**逾時也要關** —— 開著不關就是 08-12 那個把別人餓死的形狀。 */
+    /** 關掉隨選體溫。**逾時也要關** —— 開著不關，就會像血氧那次一樣把別的感測器餓死。 */
     fun closeTempNow() {
         隨選溫度?.let { runCatching { it.unsetEventListener() } }
         隨選溫度 = null
@@ -337,16 +363,14 @@ class SamsungSensors(private val ctx: Context) {
 
     // ── 隨選探針：心電圖（ECG）／體組成（BIA）────────────────────
     //
-    // 2026-10-27 code64。這兩個 on-demand 型別從 08-12 起就一直在能力清單裡（19 種之一），
-    
-    // 10-27 新錶調查把「拿不到」當成矛盾，查證是誤判 —— 所以這裡真的試一次，
-    // 證明 SDK 會不會回資料，給「買不買新錶、做不做這條線」當依據。
+    // 這兩個隨選型別一直在能力清單裡，但要手指按著錶框才量得到，不能背景跑，所以沒用過。
+    // 「清單裡有」不等於「拿得到資料」—— 這裡真的試一次，證明 SDK 會不會回資料，再決定要不要往下做。
     //
-    // 家規：**只記原始數值與 status，不解讀心律、不講醫療判斷**。
+    // 規矩：**只記原始數值與 status，不解讀心律、不講醫療判斷**。
     //   ECG 一批記 status(LEAD_OFF)、筆數、sequence 頭尾、前 5 個 mV 樣本；
     //   BIA 只記 status／progress 與「哪些欄位有回值」的欄位名，**體脂數字不落檔**。
     //
-    // 跟 requestTempNow 同一個形狀：一次只開一個、逾時一定關（08-12 血氧餓死別人的教訓）。
+    // 跟 requestTempNow 同一個形狀：一次只開一個、逾時一定關（血氧餓死別人的教訓）。
     private var 探針: HealthTracker? = null
     private var 探針種類: String? = null
     private var 探針批次 = 0
@@ -483,7 +507,7 @@ class SamsungSensors(private val ctx: Context) {
         }
     }
 
-    /** BIA 一批：status、progress，加上「哪些欄位有回值」的名字。**體脂等數字刻意不落檔**（家規）。 */
+    /** BIA 一批：status、progress，加上「哪些欄位有回值」的名字。**體脂等數字刻意不落檔**：探針只要知道拿不拿得到。 */
     private fun describeBiaBatch(points: List<DataPoint>, o: JSONObject) {
         val last = points.lastOrNull() ?: return
         runCatching { last.getValue(ValueKey.BiaSet.STATUS) }.getOrNull()?.let { o.put("status", it) }
@@ -507,10 +531,10 @@ class SamsungSensors(private val ctx: Context) {
         o.put("fields_with_value", org.json.JSONArray(present))
     }
 
-    // ── 11-07 code100：PPG 備援心率（綠光量一小段，算法在 PpgHr）─────────────────
-    //   HEART_RATE_CONTINUOUS 從 11-05 起沒有事件，但原始綠光 PPG 還活著（HAL ppg_multi_25hz 有 sendPPGEvent）。
-    //   這裡只負責「開 N 秒、收 PPG_GREEN、關掉、把原始陣列交出去」；什麼時候開由 PpgHrPolicy 決定。
-    //   ⚠ 用完一定關：08-12 SPO2 那次教訓——PPG 類常駐會霸佔感測器、把其他連續型餓死。
+    // ── PPG 備援心率（綠光量一小段，算法在 PpgHr）─────────────────
+    //   遇過 HEART_RATE_CONTINUOUS 好幾天沒有事件，但原始綠光 PPG 還活著（HAL 的 ppg_multi_25hz 有 sendPPGEvent）。
+    //   這裡只負責「開 N 秒、收 PPG_GREEN、關掉、把原始陣列交出去」；什麼時候開由 PpgHrPolicy 決定（現在預設關）。
+    //   ⚠ 用完一定關：PPG 類常駐會霸佔感測器、把其他連續型餓死，血氧那次就是。
     private var ppgTracker: HealthTracker? = null
     private val ppgLock = Any()
     private val ppgT = ArrayList<Long>(1024)
@@ -558,10 +582,10 @@ class SamsungSensors(private val ctx: Context) {
         done?.invoke(ts, vs, bad)
     }
 
-    /** code103：連上過（拿到支援清單）才算 connected。 */
+    /** 連上過（拿到支援清單）才算 connected。⚠ 斷線時不會清掉：它的意思是「連上過」，不是「現在還連著」。 */
     val connected: Boolean get() = supported.isNotEmpty()
 
-    /** code103：bind 卡住時整個重來 —— 斷掉舊的 HealthTrackingService，用同一個 sink 重新 start。 */
+    /** 連線卡住時整個重來 —— 斷掉舊的 HealthTrackingService，用同一個 sink 重新 start。 */
     fun rebind(): String {
         val s = sink ?: return "no_sink"
         trackers.forEach { runCatching { it.unsetEventListener() } }
@@ -571,6 +595,13 @@ class SamsungSensors(private val ctx: Context) {
         return runCatching { start(s); "rebinding" }.getOrElse { "rebind_failed: ${it.toString().take(120)}" }
     }
 
+    /**
+     * 重新掛一次感測器。
+     *
+     * 為什麼需要：錶離開手腕之後，三星的追蹤器會停掉，**戴回去它不會自己恢復**。
+     * Health Services 那條會自己回來，三星這條不會 —— 結果就是心率有、皮膚溫度整段是空的。
+     * 所以「從沒戴變成戴上」的時候要主動叫它一次。
+     */
     fun restartTrackers() {
         closeTempNow()
         trackers.forEach { runCatching { it.unsetEventListener() } }
@@ -579,9 +610,9 @@ class SamsungSensors(private val ctx: Context) {
     }
 
     fun stop() {
-        runCatching { flushIbi() }   // 11-02：停止前把最後一包寫掉
+        runCatching { flushIbi() }   // 停止前把最後一包寫掉
         stopProbe("service_stop")
-        ppgHandler.removeCallbacksAndMessages(null); finishPpg(null)   // 11-07：PPG 量到一半服務停了也要關
+        ppgHandler.removeCallbacksAndMessages(null); finishPpg(null)   // PPG 量到一半服務停了也要關
         trackers.forEach { runCatching { it.unsetEventListener() } }
         trackers.clear()
         runCatching { service?.disconnectService() }
@@ -594,14 +625,14 @@ class SamsungSensors(private val ctx: Context) {
         /**
          * 動作量的指標版本。**尺度不同的版本絕對不能互相比較。**
          *
-         *   v1  三星 SDK 25 Hz，三星原始單位　　（2026-08-13 ~ 08-15）
-         *   v2  SensorManager 5 Hz，毫 m/s²　　（08-15 深夜 ~ 08-16）
+         *   v1  三星 SDK 25 Hz，三星原始單位
+         *   v2  SensorManager 5 Hz，毫 m/s²
          *       ⚠ **這一版的資料在安靜時是壞的** —— CPU 睡著時交付被節流，
          *         每分鐘只剩 34 筆取樣，數值被灌大。不要拿去算任何基線。
-         *   v3  同 v2 + 硬體批次　　　　　　　　（08-16，只活了幾分鐘）
+         *   v3  同 v2 + 硬體批次（只試了幾分鐘）
          *       ⚠ 加速度計是 non-wakeUp、FIFO 只有 300 筆 —— 批次反而完全不送，
          *         5 分鐘產出 0 筆窗口。**實際上沒有 v3 的資料。**
-         *   v4  三星 SDK 25 Hz　　　　　　　　　（08-16 之後）
+         *   v4  三星 SDK 25 Hz（現在用的）
          *       **尺度與 v1 相同**（同一個 MotionMeter、同一個門檻 30、同樣的原始單位），
          *       所以 v1 與 v4 的資料**可以合併比較**。分開編號只是為了保留時間軸。
          */
@@ -628,7 +659,7 @@ class SamsungSensors(private val ctx: Context) {
          * 皮膚溫度的**即時**管線 —— 跟 onRecord 分開走。
          *
          * onRecord 收到的是「要寫進檔案的 JSON」，佩戴判斷讀不到裡面的值。
-         * 但 2026-08-25 的洞需要**在判斷的當下**就知道溫差是正是負，
+         * 但佩戴判斷需要**在判斷的當下**就知道溫差是正是負，
          * 所以這裡直接把兩個數字交出去，不經過序列化。
          */
         var onTemp: ((Float, Float) -> Unit)? = null

@@ -1,33 +1,41 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r""">   **讓你這些數據能夠跟我的生活有連結，而不是死板板的數據。**
+r"""今天的故事 —— 把一天裡說過的話、按過的按鈕，跟身體當下的反應接起來。
 
-
+為什麼要有這支：
+    體檢表式的報告長這樣：
 ```
+【身體】心率中位 72　翻身比例 6.0%
 【系統】盲區 4/24 小時
 ```
-
+    每個數字都對，卻沒有一句話跟今天發生的事有關：動作量高的那一段是去買菜還是在搬東西，
+    表上看不出來。這支反過來，以事件為主角，一件事一段，旁邊才放身體那時候在做什麼。
+    （上面的數字是編的。）
 
 ## 這支跟 `今日報告.py` 的分工
 
 ```
 今日報告.py   一天的體檢表 —— 睡多久、心率多少、系統有沒有瞎
+今天的故事.py  一天的經過   —— 說了什麼、按了什麼，身體當下怎麼反應
 ```
-
+兩支都要留：想知道有沒有事，看體檢表；想知道那時候怎麼了，看經過。
 
 ## 一條寫死的規矩：**只講看到的，不講推論的**
 
 每一則的格式固定是：
 ```
+說了什麼、按了什麼         ← 這是事實，本人留下的
 身體當時在做什麼           ← 這也是事實，感測器量到的
 兩者對不對得上             ← **這一行才是判斷，而且要能被否證**
 ```
+「今天狀態不錯」這種句子不准出現：就算講錯了，也沒有人看得出來。
 
-是 `Reconcile` 那三條規矩的同一條。
-
+⚠ **錄音當下那一分鐘的動作量要排除。** 抬手對著錶講話，本身就是一個大動作：
+人明明躺著，那一分鐘的動作量卻可以衝到前後的二十倍，那是在錄音，不是他正在做的事。
 
 用法：
-    python 今天的故事.py                # 今天"""
+    python 今天的故事.py                # 今天
+    python 今天的故事.py 2026-01-05     # 指定哪天"""
 
 from __future__ import annotations
 
@@ -37,7 +45,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from 覆蓋率 import classify, headline
+from 覆蓋率 import classify, day_args, headline
+import utf8_output
 
 HERE = Path(__file__).resolve().parent
 BIO = HERE.parent / "生理資料" / "手錶橋接"
@@ -49,7 +58,7 @@ TAG_NAME = {
     "off_wrist": "脫錶", "other": "其他",
 }
 
-
+# 動作量的對照尺（v4 指標）：拿知道當時在做什麼的那些時段去量，取中位數分級。
 # **這是唯一有實測依據的一把尺**，不要憑感覺加新的級距。
 LADDER = [(19, "幾乎沒動"), (79, "動作很少"), (192, "輕微活動"),
           (641, "走路"), (10**9, "比走路更激烈")]
@@ -87,7 +96,7 @@ def 身體怎麼樣(recs: list[dict], a: datetime, b: datetime,
              states: list[str] | None = None, day: str | None = None) -> dict:
     """回那個時間窗裡身體在做什麼。
 
-    ⚠ `skip` 是**錄音當下那一分鐘** —— 要排除掉。"""
+    ⚠ `skip` 是**錄音當下那一分鐘** —— 要排除掉，原因見檔頭。"""
     day = day or a.strftime("%Y-%m-%d")
     span = max(0, round((b - a).total_seconds() / 60))
     valid_minutes = {
@@ -117,11 +126,11 @@ def 身體怎麼樣(recs: list[dict], a: datetime, b: datetime,
         "hr_hi": max(hr) if hr else None,
         "hr_n": len(hr),
         "act": statistics.median(acts) if acts else None,
-
-
+        # 中位數和尖峰要一起回：**中位數會把短事件洗掉。**
+        #   半夜起來走了三分鐘，放在二十分鐘的窗口裡，中位數還是睡著的樣子。
         #
         #   **一天裡最值得看的事情，往往正是最短的那幾分鐘。**
-
+        #   只回中位數，就會漏掉起來上廁所、
         #   突然站起來、短暫的心悸這一整類事件。
         "act_hi": max(acts) if acts else None,
         "act_n": len(acts),
@@ -136,7 +145,7 @@ def 一句話(前: dict, 後: dict, tag: str | None) -> str:
     if 後.get("valid_minutes") is not None and (
             後["分鐘"] <= 0 or 後["valid_minutes"] / 後["分鐘"] < 0.70):
         return (f"這段有效資料只有 {後['valid_minutes']:.0f}/{後['分鐘']:.0f} 分鐘；"
-                "她說的事保留，但身體反應資料不足，不能對照")
+                "說過的事保留，但身體反應資料不足，不能對照")
     前段不足 = (前.get("valid_minutes") is not None and
               (前["分鐘"] <= 0 or 前["valid_minutes"] / 前["分鐘"] < 0.70))
     if 前段不足:
@@ -146,15 +155,14 @@ def 一句話(前: dict, 後: dict, tag: str | None) -> str:
     bits = []
     if 後["act"] is not None:
         s = f"動作 {像什麼(後['act'])}"
-
+        # **尖峰要單獨講**，不然二十分鐘的中位數會把「起來走了一下」洗成「一直沒動」。
         #
         # ⚠ 但**不可以只看有沒有跨級距**。第一版只比 `像什麼()` 的結果，
-
         #   中位 18.9、尖峰 19.4，**差 0.5 卻剛好跨過級距線**，
         #   於是一個什麼都沒發生的窗口被講成有事發生。
         #
         #   級距線是為了讓數字讀得懂，**不是事件偵測器**。
-
+        #   所以再加一個「真的有差」的條件：尖峰至少要是中位的兩倍，而且不能太小。
         if (後["act_hi"] is not None and 後["act"] is not None
                 and 像什麼(後["act_hi"]) != 像什麼(後["act"])
                 and 後["act_hi"] >= max(後["act"] * 2, 40)):
@@ -178,7 +186,7 @@ def 一句話(前: dict, 後: dict, tag: str | None) -> str:
                 s += f"　{'↑' if d > 0 else '↓'}{abs(d):.0f}"
         bits.append(s)
     if tag == "off_wrist" and 後["worn"] == 0:
-        bits.append("**之後就沒戴了 —— 資料同意妳**")
+        bits.append("**之後就沒戴了 —— 資料對得上**")
     elif tag == "off_wrist" and 後["worn"] > 3:
         bits.append("⚠ **但資料還說戴著 —— 這是個 bug，要查**")
     result = "　".join(bits)
@@ -193,7 +201,7 @@ def 故事(day: str) -> str:
     def line(s: str = "") -> None:
         L.append(s)
 
-    line(f"═══ {day}　妳的一天 ═══")
+    line(f"═══ {day}　這一天的經過 ═══")
     cover = classify(recs, day)
     line("  " + headline(cover, day))
     if cover["quality"] not in ("sufficient", "partial"):
@@ -202,7 +210,7 @@ def 故事(day: str) -> str:
         line("  這一天一筆資料都沒有 —— **不是沒事，是不知道**")
         return "\n".join(L)
 
-
+    # 把說過的話和按過的按鈕排成一條時間軸。第五格是原始的時間字串，人工標記檔用它當鑰匙。
     events: list[tuple[datetime, str, str, str | None, str | None]] = []
     for m in recs:
         if m.get("type") == "mark":
@@ -215,7 +223,7 @@ def 故事(day: str) -> str:
 
     if not events:
         line("  今天沒有按鈕、也沒有語音 ——")
-        line("  **那這一天只有生理資料，沒有辦法跟妳的生活對起來。**")
+        line("  **那這一天只有生理資料，沒有東西可以對照。**")
         return "\n".join(L)
 
     line(f"  {len(events)} 件事　（{sum(1 for e in events if e[1]=='語音')} 段語音、"
@@ -230,30 +238,26 @@ def 故事(day: str) -> str:
         mark = "🎤" if kind == "語音" else "▸ "
         line(f"  {t:%H:%M}  {mark} " + (f"「{text}」" if kind == "語音" else text))
 
-
+        # 聽出來的標籤一定印在原話下面，跟原話並排：聽錯了，看的人一眼就知道。
         if kind == "語音":
             import 聽懂她說什麼 as 聽
             tags, notes = 聽.抽標籤(text, v_t)
-            讀過 = any("阿寶親自讀過" in n for n in notes)
+            讀過 = 聽.READ in notes
             # 三種狀態要**分得出來**，不可以長一樣：
-            #   ① 我讀過，有標籤          → 印標籤
-
-            #   ③ 我還沒讀                → 明講還沒讀，並附上關鍵字的猜測當提示
-
-
+            #   ① 讀過，有標籤            → 印標籤
+            #   ② 讀過，判定沒有標籤      → 明講讀過了、這句沒有對應的事
+            #   ③ 還沒讀過                → 明講還沒讀，並附上關鍵字的猜測當提示
+            # ②和③印成一樣的字，就分不出「判斷過」和「還沒看」，不知道還欠多少沒讀。
             if 讀過 and tags:
-                line(f"         我讀成：{'、'.join(聽.NAME.get(x, x) for x in tags)}"
-                     "　（我理解錯了跟我說）")
+                line(f"         讀成：{'、'.join(聽.NAME.get(x, x) for x in tags)}"
+                     "　（不對的話，去改 人工標記.json）")
             elif 讀過:
-                line("         我讀過了 —— 這句沒有對應的事件標籤，只當背景")
-            else:
-                for n in notes:
-                    if n.startswith("🔸"):
-                        line(f"         {n}")
-                        break
-            for sk in notes:
-                if not sk.startswith("🔸") and "阿寶親自讀過" not in sk:
-                    line(f"         ⊘ {sk}")
+                line("         讀過了 —— 這句沒有對應的事件標籤，只當背景")
+            for n in notes:
+                if n.startswith("🔸"):
+                    line(f"         {n}")
+                elif n != 聽.READ:
+                    line(f"         ⊘ {n}")
         line(f"         {一句話(前, 後, tag)}")
         line()
 
@@ -268,17 +272,13 @@ def 故事(day: str) -> str:
     if gap:
         line(f"  ── 另外有 {len(gap)/60:.1f} 小時戴著、但沒有任何一句話對應 ──")
         line(f"     （{gap[0]} ~ {gap[-1]} 之間）")
-        line("     **那段的數字只能自己看，接不到妳的生活。**")
+        line("     **那段只有數字，不知道當時在做什麼。**")
     return "\n".join(L)
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    day = next((x for x in sys.argv[1:] if x.startswith("202")),
-               datetime.now().strftime("%Y-%m-%d"))
+    utf8_output.on()
+    day = next(iter(day_args(sys.argv[1:])), datetime.now().strftime("%Y-%m-%d"))
     print(故事(day))
 
 

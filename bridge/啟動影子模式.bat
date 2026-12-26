@@ -21,5 +21,6 @@ rem    stop : end pythonw.exe in Task Manager
 rem ---------------------------------------------------------------
 
 set "PY=%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe"
+if not exist "%PY%" set "PY=pythonw.exe"
 
 start "" /b "%PY%" "%~dp0watch_puller.py" --interval 10

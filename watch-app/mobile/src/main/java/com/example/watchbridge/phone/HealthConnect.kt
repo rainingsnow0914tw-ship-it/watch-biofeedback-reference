@@ -15,7 +15,20 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
-
+/**
+ * 從 Health Connect 讀**三星自己判好的睡眠**。
+ *
+ * 為什麼讀別人的判讀，不自己判：
+ *   電腦端試過「找安靜＋心率低的連續區塊」，結果好幾天都判成沒睡。問題在訊號本身 ——
+ *   逐分鐘的心率中位數抖得很兇，「連續低」撐不了幾分鐘就斷。三星那邊有完整的睡眠階段，用現成的準得多。
+ *   錶上雖然有「睡覺」「起床」兩顆標記鈕，但**要一個正在睡著、或剛醒來的人按按鈕，是設計錯了**：
+ *   那正好是人最按不到的兩個時刻。
+ *
+ * 為什麼不借別的 App 轉手：見 BridgeServer 的 /sleep。
+ *
+ * ⚠ 讀不到的時候要說「不知道」，不能說「沒睡」。下面每個失敗分支都帶自己的原因字串，
+ *   **絕不回一個空陣列讓上層自己想像**。
+ */
 object HealthConnect {
 
     private const val TAG = "HC"
@@ -96,9 +109,9 @@ object HealthConnect {
 
         val zone = ZoneId.systemDefault()
         // ⚠ **不要用 ZonedDateTime.toString()。**
-        //   它會吐 `2026-08-23T13:28+08:00[Asia/Macau]` —— 後面那個方括號是 Java 專有的，
+        //   它會吐 `2026-01-02T09:00+01:00[Europe/Paris]` 這種格式 —— 後面那個方括號是 Java 專有的，
         //   Python 的 datetime.fromisoformat 直接 ValueError。
-        //   2026-08-30 第一版就是這樣炸的：Kotlin 那邊看起來很正常，
+        //   第一版就是這樣炸的：Kotlin 這邊看起來很正常，
         //   **壞在跨語言的邊界上**，而邊界永遠是最少人看的地方。
         val iso = DateTimeFormatter.ISO_OFFSET_DATE_TIME
         val arr = JSONArray()

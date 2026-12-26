@@ -1,11 +1,4 @@
-"""心率讀取 —— 把身體的訊號變成輸入。
-
-為什麼做這個：
-    妙在哪？因為那是一個閉環：
-
-        心率高 → 震得強 → 更興奮 → 心率更高 → 震得更強
-
-    想讓它停下來就得真的冷靜下來。
+"""心率讀取 —— 走藍牙標準的心率服務，直接跟裝置要心率，不靠廠商的 SDK。
 
 技術上怎麼讀到心率：
     藍牙聯盟定義了標準的 Heart Rate Service（UUID 0x180D），
@@ -13,14 +6,16 @@
     所以不需要三星的 SDK、不需要官方 APP，
     只要它有開這個服務就讀得到。
 
-
-    很多廠商的手環要求先配對綁定，或只讓自家 APP 讀。
-    所以這支會誠實回報到底讀不讀得到，不會假裝成功。
+為什麼有開這個服務，還是常常讀不到：
+    廣播裡寫著 0x180D，只代表裝置說自己有這個服務，不代表陌生的電腦可以讀。
+    很多廠商的手環要求先配對綁定，或只讓自家 APP 讀；
+    也有連得上、訂閱也成功，但當下沒在量測，所以一筆都不送的。
+    這幾種在畫面上都是「沒反應」，原因卻完全不同，
+    所以這支每一關分開講：掃不到、連不上、沒有這個服務、有服務但沒資料，不會假裝成功。
 
 用法：
     python heartrate.py                    # 掃描有心率服務的裝置
-    python heartrate.py --read <MAC>       # 連線並持續讀心率
-    python heartrate.py --demo             # 沒有裝置也能看效果（模擬心率）"""
+    python heartrate.py --read <MAC>       # 連線並持續讀心率"""
 
 from __future__ import annotations
 
@@ -28,7 +23,12 @@ import asyncio
 import sys
 from datetime import datetime
 
-from bleak import BleakClient, BleakScanner
+try:
+    from bleak import BleakClient, BleakScanner
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError("要先裝 bleak：python -m pip install bleak", name=e.name) from None
+
+import utf8_output
 
 # 藍牙聯盟標準定義，所有廠商共用
 HR_SERVICE = "0000180d-0000-1000-8000-00805f9b34fb"
@@ -42,8 +42,8 @@ def parse_hr(data: bytearray) -> int:
         byte 0 = 旗標。最低位元 0 → 心率是 1 byte；1 → 是 2 bytes
         後面才是心率值
 
-    直接讀 data[1] 在高心率（>255，理論上不會發生但有些裝置會用 16-bit）
-    或某些裝置上會拿到垃圾值。"""
+    不能寫死讀 data[1]：裝置可以選 16-bit 格式，那時 data[1] 只是低位元組，
+    平常的心率碰巧還是對的，看不出寫錯，照旗標讀才不用賭。"""
     if not data:
         return 0
     flags = data[0]
@@ -75,8 +75,8 @@ async def scan_hr_devices(seconds: int = 12) -> list:
 async def read_hr(address: str, duration: int = 60) -> None:
     """連上裝置並持續讀心率。
 
-    或只讓自家 APP 讀。這種情況會拿到 authentication 相關的錯誤，
-    要誠實回報，不要假裝在讀。"""
+    最常見的失敗是裝置要求先配對綁定，或只讓自家 APP 讀。
+    這種情況會拿到 authentication 相關的錯誤，要照實印出來，不要當成「沒有心跳」。"""
     print(f"連線到 {address}…")
 
     try:
@@ -102,15 +102,9 @@ async def read_hr(address: str, duration: int = 60) -> None:
                 if bpm <= 0:
                     return
                 history.append(bpm)
-                avg = sum(history[-10:]) / len(history[-10:])
-
-                # 把心率映射到 0~1 的強度：60 bpm → 0、140 bpm → 1
-                # 這個範圍是靜息心率到中高強度運動的常見區間。
-                intensity = max(0.0, min(1.0, (bpm - 60) / 80))
-                bar = "█" * int(intensity * 40)
-
+                recent = history[-10:]
                 print(f"  {datetime.now():%H:%M:%S}  {bpm:>3} bpm  "
-                      f"(平均 {avg:>5.1f})  →  強度 {intensity:>5.1%} |{bar:<40}|")
+                      f"(最近 {len(recent)} 筆平均 {sum(recent) / len(recent):>5.1f})")
 
             await client.start_notify(HR_MEASUREMENT, on_data)
             print(f"讀取中（{duration} 秒，Ctrl+C 結束）…\n")
@@ -134,74 +128,10 @@ async def read_hr(address: str, duration: int = 60) -> None:
         print("    3. 手機 APP 正連著它 —— BLE 一次只能被一個主機佔用")
 
 
-async def _run_loop(start_bpm: float, steps: int, label: str) -> float:
-    """跑一段閉環模擬，回傳結束時的心率。"""
-    import math
-
-    print(f"\n  【{label}】起始 {int(start_bpm)} bpm\n")
-    bpm = start_bpm
-
-    for t in range(steps):
-        intensity = max(0.0, min(1.0, (bpm - 60) / 80))
-
-        # 閉環方程式：
-        #   +intensity * 2.2  → 震動推高心率（正回饋）
-        #   -0.4              → 身體自然回落（負回饋，恆定性）
-        #   +sin(...)         → 自然波動
-        #
-        # 兩股力量拉鋸。當 intensity * 2.2 < 0.4 時衰減勝出，
-        # 系統自己滑回靜息；反之正回饋勝出，一路衝到飽和。
-        # 臨界點就在 intensity ≈ 0.18，也就是約 74 bpm。
-        bpm += intensity * 2.2 + math.sin(t / 3) * 0.8 - 0.4
-        bpm = max(58.0, min(155.0, bpm))
-
-        bar = "█" * int(intensity * 44)
-        print(f"  {int(bpm):>3} bpm  →  {intensity:>5.1%}  |{bar:<44}|")
-        await asyncio.sleep(0.09)
-
-    return bpm
-
-
-async def demo() -> None:
-    """結果它在低檔來回震盪。查了參數才發現這不是寫錯，
-    是正回饋系統的真實特性：
-
-        它有臨界點。
-
-    低於臨界點，身體的自然回落勝過震動的推力，系統自己滑回靜息。
-    越過臨界點，推力勝過回落，就一路衝到飽和回不來。
-
-    中間隔著一道門檻。心臟、神經、荷爾蒙、雪崩、疫情擴散、
-    甚至輿論引爆，全都是同一個數學。
-
-    所以這個 demo 跑兩次，讓兩種命運並排看。"""
-    print("=" * 70)
-    print("  心率同步閉環（模擬）")
-    print("=" * 70)
-    print("  規則：心率越高 → 震得越強 → 心率又更高")
-    print("  但身體同時在自然回落。兩股力量拉鋸，臨界點在 74 bpm 附近。")
-
-    end1 = await _run_loop(68.0, 26, "情境一：起始低於臨界點")
-    print(f"\n  → 收在 {int(end1)} bpm。推力打不過身體的回落，系統自己穩住了。")
-
-    end2 = await _run_loop(80.0, 30, "情境二：起始高於臨界點")
-    print(f"\n  → 衝到 {int(end2)} bpm 飽和。同一套規則，完全不同的命運。")
-
-    print("\n" + "=" * 70)
-    print("  這就是為什麼它妙。")
-    print("  不是「越震越強」那麼單純 —— 是系統有兩個穩定狀態，")
-    print("  中間隔著一道門檻。越過之前，妳可以隨時抽身；")
-    print("  越過之後，它自己就會走完全程，不需要任何人操作。")
-    print("\n  同一個數學也長在雪崩、疫情擴散、神經放電、輿論引爆上。")
-    print("=" * 70 + "\n")
-
-
 async def main() -> None:
     args = sys.argv[1:]
 
-    if "--demo" in args:
-        await demo()
-    elif "--read" in args:
+    if "--read" in args:
         i = args.index("--read")
         addr = args[i + 1] if i + 1 < len(args) else None
         if not addr:
@@ -219,6 +149,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

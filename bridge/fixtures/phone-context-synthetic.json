@@ -1,0 +1,14 @@
+{
+  "_說明": "全部是編的。minute 是離那一小時開頭幾分鐘，負的是開始之前。給 test_phone_context.py 用。",
+  "rows": [
+    {"minute": -5, "kind": "tick", "screen": true, "home": true, "place": "家", "battery": 70},
+    {"minute": 20, "kind": "unlock", "screen": true, "home": false, "place": null, "battery": 70},
+    {"minute": 30, "kind": "screen_off", "screen": false, "home": false, "place": null, "battery": 70},
+    {"minute": 50, "kind": "unlock", "screen": false, "home": true, "place": "家", "battery": 70},
+    {"minute": 60, "kind": "tick", "screen": false, "home": true, "place": "家", "battery": 70}
+  ],
+  "late_rows": [
+    {"minute": 20, "kind": "tick", "screen": true, "home": true, "place": "家", "battery": 70},
+    {"minute": 40, "kind": "tick", "screen": false, "home": false, "place": null, "battery": 70}
+  ]
+}

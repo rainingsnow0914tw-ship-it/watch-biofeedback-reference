@@ -1,5 +1,6 @@
 # 鑰匙和任務本只在你自己的電腦
 dispatcher/config.json
+dispatcher/config.json.*
 dispatcher/data/
 # Android 本機設定與建置產物
 app/local.properties

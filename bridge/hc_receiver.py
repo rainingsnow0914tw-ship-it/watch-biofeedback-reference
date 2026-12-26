@@ -5,12 +5,15 @@ r"""hc_receiver.py —— Health Connect webhook 接收端（電腦這一側）
 手機上的 HC Webhook app（com.hcwebhook.app）會定期把 Health Connect 裡的
 生理資料 POST 過來，這支負責收下、去重、存成時間序列。
 
-兩層刻意分開 —— 收集層一旦開始跑就不該再改，改壞了資料就斷了。
+這支只管「收下來、存好」。跟平常比、要不要提醒，是別支程式的事。
+兩層刻意分開 —— 收集層一旦開始跑就不該再改，改壞了資料就斷了；判讀的規則則會一直改。
 
+    python hc_receiver.py                 # 預設聽 0.0.0.0:8788
     python hc_receiver.py --port 9000
     python hc_receiver.py --stats         # 不開伺服器，只印目前累積狀況
 
 資料放在 ..\生理資料\
+    raw\YYYY-MM-DD.jsonl    收到什麼就原樣存什麼，之後不再動它
     series\<type>.jsonl     正規化後的時間序列，一行一筆，已去重
     state.json              去重指紋 + 統計
 
@@ -30,6 +33,10 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import atomic_swap
+import safe_settings
+import utf8_output
+
 PORT = 8788
 DATA_DIR = Path(__file__).resolve().parent.parent / "生理資料"
 RAW_DIR = DATA_DIR / "raw"
@@ -46,7 +53,8 @@ MAX_BODY = 32 * 1024 * 1024      # 32MB，首次同步 48 小時的心率可能�
 def lan_ips() -> list[str]:
     """列出本機所有可能的區網 IP，最可能的排最前面。
 
-    所以不猜單一答案，列出全部候選並排序（192.168 優先、10.x 排最後）。"""
+    常見的做法是「假裝要連外網，看系統用哪個位址出去」。開著 VPN 的時候，那個答案是 VPN 發的 10.x 位址，
+    手機永遠連不到它。所以不猜單一答案，列出全部候選並排序（192.168 優先、10.x 往後排）。"""
     found: set[str] = set()
 
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -102,21 +110,42 @@ class Store:
         self.seen: set[str] = set(self.state.get("seen", []))
 
     def _load_state(self) -> dict:
-        if self.state_file.exists():
-            try:
-                return json.loads(self.state_file.read_text(encoding="utf-8"))
-            except Exception as e:
-                print(f"[警告] state.json 讀不動（{e}），當成新的開始。"
-                      f"raw\\ 還在，需要的話可以重建。")
-        return {"seen": [], "counts": {}, "last_payload_at": None,
-                "payloads_received": 0}
+        """讀回去重指紋和統計。從來沒有這個檔，才是新的開始。
+
+        檔在卻讀不到（上次寫到一半停電、別的程式正開著）不能也當成新的開始：指紋全忘掉的話，
+        手機下一次送來的兩天份會整批再存一次，同一筆心率和步數都變成兩筆，而且沒有任何錯誤訊息。
+        好在指紋可以從 series\\ 重新算出來，所以就重算一次。"""
+        empty = {"seen": [], "counts": {}, "last_payload_at": None,
+                 "payloads_received": 0}
+        try:
+            return {**empty, **safe_settings.load(self.state_file)}
+        except FileNotFoundError:
+            return empty
+        except safe_settings.Unreadable as e:
+            seen, counts = self._recount()
+            print(f"[警告] {e}。改從 series\\ 重算去重指紋：{len(seen)} 筆，不會重複存。")
+            return {**empty, "seen": seen, "counts": counts}
+
+    def _recount(self) -> tuple[list[str], dict[str, int]]:
+        """series 裡每一行＝手機送來的那一筆＋收下的時間。把時間拿掉再算雜湊，就是當初的指紋。"""
+        seen: set[str] = set()
+        counts: dict[str, int] = {}
+        for path in self.series_dir.glob("*.jsonl"):
+            with path.open(encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        record = json.loads(line)
+                        record.pop("_ingested_at", None)
+                    except (ValueError, AttributeError):
+                        continue
+                    seen.add(self.fingerprint(path.stem, record))
+                    counts[path.stem] = counts.get(path.stem, 0) + 1
+        return sorted(seen), counts
 
     def _save_state(self) -> None:
         self.state["seen"] = sorted(self.seen)
-        tmp = self.state_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        tmp.replace(self.state_file)          # 原子換檔，中途斷電不會留半個檔
+        atomic_swap.write_text(self.state_file,
+                               json.dumps(self.state, ensure_ascii=False, indent=2))
 
     @staticmethod
     def fingerprint(dtype: str, record: dict) -> str:
@@ -134,8 +163,8 @@ class Store:
     def ingest(self, payload: dict, remote: str) -> dict:
         """收下一個 payload。回傳這次實際新增了什麼。
 
-        但心率、睡眠會不會真的流過來，只有時間知道。
-        與其之後靠人記得回頭查，不如讓它自己喊。"""
+        first_seen 是「這個型別有史以來第一次出現」。權限和型別在手機上都勾好了，
+        也不代表心率、睡眠真的會流過來，只有時間知道。與其之後靠人記得回頭查，不如讓它第一次來的時候自己喊。"""
         now = datetime.now(timezone.utc)
         added: dict[str, int] = {}
         first_seen: list[str] = []
@@ -181,7 +210,12 @@ class Store:
             self.state["last_payload_at"] = now.isoformat()
             self.state["payloads_received"] = \
                 self.state.get("payloads_received", 0) + 1
-            self._save_state()
+            try:
+                self._save_state()
+            except OSError as e:
+                # 資料已經寫進 raw 和 series，沒存成的只有這份統計；指紋還在記憶體裡，下一次收到資料會再存一次。
+                # 不能讓它一路丟出去：hc_puller 的主迴圈沒有人接，防毒擋一下，整支收集就結束了。
+                print(f"[警告] 去重紀錄這次沒存成（{type(e).__name__}）。資料已經收好了，下一次會再存。")
 
         return {"added": added, "duplicates": dupes, "first_seen": first_seen}
 
@@ -281,9 +315,9 @@ def serve(port: int = PORT) -> None:
           f"http://127.0.0.1:{port}/")
 
     s = store.stats()
-    if s["payloads_received"]:
+    if s["payloads_received"] or s["counts"]:      # 只有 counts：統計檔壞過、重算回來的
         print(f"\n  目前累積：{s['payloads_received']} 個 payload，"
-              f"最後一次 {s['last_payload_at']}")
+              f"最後一次 {s['last_payload_at'] or '不知道'}")
         for k, v in sorted(s["counts"].items()):
             print(f"      {k:<28} {v} 筆")
     else:
@@ -329,6 +363,8 @@ class Tee:
 
 
 def main() -> None:
+    # 輸出接到別的程式或檔案時，Windows 會改用系統編碼，印到 ⚠ 或（英文系統上）任何一個中文字就整支停掉
+    utf8_output.on()
     ap = argparse.ArgumentParser(description="Health Connect webhook 接收端")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--stats", action="store_true",

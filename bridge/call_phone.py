@@ -11,38 +11,50 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import safe_settings
 
 PORT = 8788
 CONFIG = Path(__file__).resolve().parent.parent / "生理資料" / "手錶橋接" / "puller_config.json"
 
 
-# 每句都繞雲端中轉站（慢 1～3 秒、偶爾斷）。現在：電腦先看自己在哪個網段——
+# ── 手機現在在哪個位址 ─────────────────────────────────────────────────
+# 設定檔只寫得下一個位址。電腦和手機一起換了地方，還照舊位址敲門就一定逾時，每句話都得改走備用的路，慢，而且容易斷。
+# 所以電腦先看自己在哪個網段——
 #   跟設定檔同網段 → 照舊；不同 → 用上次在這個網段找到的手機位址（記在 生理資料/手機位址.json）；
 #   那個也不通 → 在這個網段 254 台裡找開著 8788、而且帶我們 token 回得出 /said 的那台（約 2～4 秒，10 分鐘最多掃一次）。
-# 找不到就回設定檔的位址，呼叫端照舊退回中轉站，行為跟以前一樣。
+# 都找不到就回設定檔的位址，要不要改走別的路由呼叫的人決定。
 import socket as _socket
 import time as _time
 import concurrent.futures as _cf
 
+import utf8_output
+
 _ADDR_BOOK = CONFIG.parent.parent / "手機位址.json"
 _RESOLVED = {"t": 0.0, "prefix": "", "host": ""}
 _LAST_SCAN = {"t": 0.0}
+PROBE = "192.0.2.1"      # 說明文件專用的位址（RFC 5737），世界上沒有這台機器
+HOME_LAN = "192.168."    # 家用路由器最常見的開頭。10. 開頭的多半是 VPN 或公司網路，不拿來找手機
 
 
 def _my_prefixes() -> list[str]:
-    """這台電腦現在的區網網段（192.168.x.），排除 VPN／Tailscale。"""
+    """這台電腦現在的區網網段（192.168.x.），主要那張網卡排第一，VPN 和其他虛擬網卡的位址不算。"""
     out = []
     try:
         for info in _socket.getaddrinfo(_socket.gethostname(), None, _socket.AF_INET):
             ip = info[4][0]
-            if ip.startswith("192.168.") and ip.rsplit(".", 1)[0] + "." not in out:
+            if ip.startswith(HOME_LAN) and ip.rsplit(".", 1)[0] + "." not in out:
                 out.append(ip.rsplit(".", 1)[0] + ".")
     except OSError:
         pass
-    try:   # 主要那張卡（往外連時用的來源位址）
-        s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM); s.connect(("192.168.0.X", 9)); ip = s.getsockname()[0]; s.close()
-        if ip.startswith("192.168.") and ip.rsplit(".", 1)[0] + "." not in out:
-            out.insert(0, ip.rsplit(".", 1)[0] + ".")
+    try:   # 主要那張卡（往外連時用的來源位址）。UDP 的 connect 只是問系統會走哪張卡，不會真的送東西出去
+        #   這裡一定要填系統看得懂的位址。以前填的是佔位用的「192.168.0.X」，每次都失敗，又被下面接住，所以沒有人發現；
+        #   結果是電腦上多一張虛擬網卡（虛擬機之類）時，可能拿它的網段去找手機，永遠找不到。
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
+            s.connect((PROBE, 9))
+            ip = s.getsockname()[0]
+        if ip.startswith(HOME_LAN):
+            main = ip.rsplit(".", 1)[0] + "."
+            out = [main] + [p for p in out if p != main]
     except OSError:
         pass
     return out
@@ -83,26 +95,23 @@ def _rejects_us(host: str, token: str) -> bool:
 
 
 def _book() -> dict:
-    try:
-        return json.loads(_ADDR_BOOK.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return safe_settings.read(_ADDR_BOOK, when_unsure={})
 
 
-def _save_book(b: dict) -> None:
+def _remember(prefix: str, host: str) -> None:
+    """把「這個網段的手機在 host」記進通訊錄。只改這一格：裡面還記著別的地方的位址，而且 手機在哪.py 也會寫它。"""
     try:
-        _ADDR_BOOK.write_text(json.dumps(b, ensure_ascii=False, indent=1), encoding="utf-8")
-    except OSError:
-        pass
+        safe_settings.update(_ADDR_BOOK, {prefix: host, "_更新": _time.strftime("%Y-%m-%d %H:%M")})
+    except safe_settings.NotChanged:
+        pass          # 這次沒記成沒關係，下次掃到再記
 
 
 def resolve_host(config_host: str, token: str) -> str:
     """回這次該敲的手機位址。60 秒內重用上次結果。"""
     now = _time.time()
-
-    #   以前任何位址都會被換掉 → 測試的 192.0.2.123 被換成真手機 192.168.0.X（test_call_phone 3 項 FAIL），
-    #   以後設定檔改填 Tailscale 之類的位址也會被誤換。
-    if not config_host.startswith("192.168."):
+    # 只有設定檔寫的是一般家用的區網位址，才幫忙換成別的網段。別的位址是使用者自己指定的（例如自己架的虛擬網路），照用。
+    #   以前不管寫什麼都會換，連測試用的假位址都被換成真的手機。
+    if not config_host.startswith(HOME_LAN):
         return config_host
     mine = _my_prefixes()
     if not mine:
@@ -135,7 +144,7 @@ def resolve_host(config_host: str, token: str) -> str:
         opened = [h for h, ok in zip(hosts, ex.map(_port_open, hosts)) if ok]
     found = next((h for h in opened if _is_our_phone(h, token)), None)
     if found:
-        book[prefix] = found; book["_更新"] = _time.strftime("%Y-%m-%d %H:%M"); _save_book(book)
+        _remember(prefix, found)
         _RESOLVED.update(t=now, prefix=prefix, host=found)
         print(f"[{_time.strftime('%H:%M:%S')}] 手機在這個網路的位址：{found}（電腦網段 {prefix}，已記下）", file=sys.stderr)
         return found
@@ -147,8 +156,8 @@ _TUNNEL = {"t": 0.0, "base": None}
 
 def _tunnel_if_blocked(config_host: str, host: str) -> str | None:
     """直連不通就借 手機在哪.找手機（會自己 adb connect 手機自報的位址、開 adb forward 18788）。
-    只管設定檔是區網位址的情況（測試的 192.0.2.x 不碰）；結果快取 60 秒，哨兵常呼叫也不會每次卡幾秒。"""
-    if not config_host.startswith("192.168."):
+    只管設定檔是區網位址的情況（測試的 192.0.2.x 不碰）；結果快取 60 秒，常被呼叫也不會每次卡幾秒。"""
+    if not config_host.startswith(HOME_LAN):
         return None
     now = _time.time()
     if now - _TUNNEL["t"] < 60:
@@ -167,13 +176,13 @@ def _tunnel_if_blocked(config_host: str, host: str) -> str | None:
 
 
 def load_config() -> tuple[str, str]:
+    # 剛好讀不到就照上次讀到的：一句話不能因為防毒碰了一下設定檔，就送不出去。
     try:
-        config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        config = safe_settings.read(CONFIG)
+    except safe_settings.Unreadable as exc:
         raise RuntimeError(f"讀不到設定檔 {CONFIG}: {exc}") from exc
-
-    if not isinstance(config, dict):
-        raise RuntimeError("設定檔必須是 JSON 物件")
+    if not config:
+        raise RuntimeError(f"還沒有設定檔 {CONFIG}，照 config/watch_puller_config.example.json 建一個，填 ip 和 token")
     ip = config.get("ip")
     token = config.get("token")
     if not isinstance(ip, str) or not isinstance(token, str):
@@ -243,7 +252,7 @@ def send(path: str, payload: dict[str, object]) -> dict[str, object]:
 
 
 def said_since(since_ms: int) -> dict[str, object]:
-    """ """
+    """讀使用者在錶上按「跟阿寶說」講過的話，since_ms（毫秒）之後的。"""
     base, token = load_config()
     request = urllib.request.Request(f"{base}/said?since={int(since_ms)}",
                                      headers={"Authorization": f"Bearer {token}"})
@@ -256,11 +265,11 @@ def said_since(since_ms: int) -> dict[str, object]:
 
 
 DIAG_READ = ("status", "log")
-DIAG_ACTION = ("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   # call_*: watch call (start/stop from the PC for testing, half-duplex toggle, audio route)
+DIAG_ACTION = ("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   # call_ 開頭的管錶上的通話：從電腦開始／結束（測試用）、能不能同時講和聽、聲音走哪一條路
 
 
 def watch_diag(cmd: str) -> dict[str, object]:
-    """ """
+    """不用 adb 也能問錶：電腦 → 手機 /watch_diag → 藍牙 → 錶。只是看的用 GET，會動到錶的用 POST。"""
     base, token = load_config()
     request = urllib.request.Request(f"{base}/watch_diag?cmd={cmd}", data=b"" if cmd in DIAG_ACTION else None,
                                      method="POST" if cmd in DIAG_ACTION else "GET",
@@ -294,12 +303,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--ring", type=ring_seconds, metavar="SECONDS", help="用鬧鐘音量響鈴並震動")
     action.add_argument("--notify", nargs=2, metavar=("TITLE", "TEXT"), help="送出通知標題與內文")
-    action.add_argument("--say", metavar="TEXT", help="2026-10-17：一句話轉給手錶唸出來（錶不在旁邊回 409）")
-    action.add_argument("--said", nargs="?", const="0", metavar="SINCE_MS", help="列出她在錶上說過的話（可帶 since 毫秒）")
+    action.add_argument("--say", metavar="TEXT", help="一句話轉給手錶唸出來（錶不在旁邊回 409）")
+    action.add_argument("--said", nargs="?", const="0", metavar="SINCE_MS", help="列出使用者在錶上說過的話（可帶 since 毫秒）")
     action.add_argument("--watch-diag", choices=DIAG_READ + DIAG_ACTION, metavar="CMD",
-                        help="2026-11-05 不用 adb 問錶：status（版本／佩戴／Wi-Fi）、log、restart_collector、wifi_on、wifi_off")
-    parser.add_argument("--reply", action="store_true", help="在通知上標示需要 使用者 回覆（只可搭配 --notify）")
-    parser.add_argument("--quiet", action="store_true", help="搭配 --say：錶只震一下＋顯示字，不唸（她想聽再按錶上的 🔊）")
+                        help="不用 adb 問錶：status（版本／佩戴／Wi-Fi）、log、restart_collector、wifi_on、wifi_off")
+    parser.add_argument("--reply", action="store_true", help="在通知上標示需要使用者回覆（只可搭配 --notify）")
+    parser.add_argument("--quiet", action="store_true", help="搭配 --say：錶只震一下＋顯示字，不唸（想聽再按錶上的 🔊）")
     args = parser.parse_args(argv)
     if args.reply and not args.notify:
         parser.error("--reply 只能搭配 --notify")
@@ -312,12 +321,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 輸出接到別的程式或檔案時，Windows 會改用系統編碼，印到 ⚠ 或（英文系統上）任何一個中文字就整支停掉。
+    # 要放在讀參數之前：--help 也會印
+    utf8_output.on()
     args = parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8")
-        except (AttributeError, ValueError):
-            pass
     try:
         if args.ring is not None:
             result = send("/ring", {"seconds": args.ring})

@@ -12,10 +12,10 @@ import android.content.Intent
  * 家務通知：✅ 好了／🙅 做不到／⏰ 晚點。三星錶會把手機通知鏡像過去，按鈕一起帶，錶上不用裝東西。
  * 按鈕接 Service（getForegroundService），不接 BroadcastReceiver——鏡像到錶上的按鈕不能用 receiver。
  *
- * 2026-12-09 第一位路人實測後改的（卡住紀錄表）：
+ * 第一次有人從零試裝之後改的：
  *  · 三星只進通知欄、不跳出來（log：no Heads up : edgelighting enabled app）→ 加全螢幕卡片（TaskActivity）、
  *    換一個震比較久的頻道（Android 的頻道建好後就改不了震動，只能開新的）。另外要請他把「通知彈出樣式」設成「詳細」（README）。
- *  · 錶上按 🙅 跳出系統的建議回覆，他點了「好的」→ 電腦收到「做不到——『好的』」，意思顛倒。
+ *  · 錶上按 🙅 會跳出系統自己給的建議回覆，點到「好的」→ 電腦收到「做不到——『好的』」，意思顛倒。
  *    → 全部通知關掉系統建議（setAllowSystemGeneratedContextualActions(false)）；🙅 改兩步：先按 🙅，再選理由或自己講。
  *  · 按 ✅ 之後錶上什麼都沒有 → 回答真的送到信箱之後，跳一張會震一下的「✅ 已送出」。
  */

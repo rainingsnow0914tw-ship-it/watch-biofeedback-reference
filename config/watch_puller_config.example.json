@@ -1,5 +1,9 @@
 {
-  "host": "127.0.0.1",
-  "port": 8788,
-  "token": ""
+  "_說明": "手錶橋接（手機 8788 埠，錶的原始資料）用的設定。複製成 生理資料/手錶橋接/puller_config.json 再填；那個資料夾不會進版本庫。",
+  "_ip": "手機的位址。空著就好，watch_puller.py 找到手機會自己填。還沒跑過它就想先用 call_phone.py 的話，要自己填。",
+  "_token": "手機 App 第一次啟動時在 logcat 印的那一串（只印那一次），抓法：adb logcat -d -s WatchBridgePhone。剛好 32 個字，少一個就是抓的時候掉了。跟 HC Webhook 那一串不一樣，不要放錯檔。",
+  "_serial": "手機的 adb 序號（adb devices 看得到）。填了，hc_puller.py 才能走 USB 隧道、自己修手機上的 App；接了不只一台 Android 也一定要填，不然隧道可能開到別台。環境變數 PHONE_SERIAL 有設的話，以那個為準。",
+  "ip": "",
+  "token": "",
+  "serial": ""
 }

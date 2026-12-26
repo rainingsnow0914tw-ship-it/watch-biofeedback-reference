@@ -103,10 +103,10 @@ nav button{font-size:16px!important}
       <div id="week"></div></div>
   </section>
   <section class="page" id="p-ctl" hidden>
-    <header class="head"><img class="live" src="a1i.webp" alt=""><div><h1>按一下就好</h1><p class="sub" id="ctl" aria-live="polite">臥室的燈</p></div></header>
+    <header class="head"><img class="live" src="a1i.webp" alt=""><div><h1>按一下就好</h1><p class="sub" id="ctl" aria-live="polite">家裡的燈</p></div></header>
     <div class="list"><button class="big" id="lamp">開燈／關燈</button>
-      <div class="two"><button class="soft" data-say="幫我改成白燈全亮">白燈全亮</button><button class="soft" data-say="幫我改成黃燈，亮度 50">暖黃一半</button><button class="soft" data-say="燈調到最暗的小夜燈">小夜燈</button><button class="soft" data-say="燈慢慢暗掉，二十分鐘後關">慢慢暗掉</button></div>
-      <button class="soft" data-say="我要睡了">我要睡了</button><button class="soft" data-say="我今天休息一天">今天休息，別叫我</button></div>
+      <div class="two"><button class="soft" data-say="把燈改成白光、開到最亮">白燈全亮</button><button class="soft" data-say="把燈改成暖黃光、亮度一半">暖黃一半</button><button class="soft" data-say="把燈改成最暗的夜燈">小夜燈</button><button class="soft" data-say="把燈慢慢調暗，二十分鐘後關掉">慢慢暗掉</button></div>
+      <button class="soft" data-say="準備睡覺了">我要睡了</button><button class="soft" data-say="今天休息，早上不用叫醒我">今天休息，別叫我</button></div>
   </section>
   <section class="page" id="p-quiz" hidden>
     <header class="head"><img class="live" src="a6i.webp" alt=""><div><h1>幫我對一下</h1><p class="sub" id="qsay" aria-live="polite"></p></div></header>
@@ -118,7 +118,7 @@ nav button{font-size:16px!important}
 var A=window.Abao, $=function(i){return document.getElementById(i)}, root=document.documentElement;
 function parse(s,d){try{return JSON.parse(s)}catch(e){return d}}
 function insets(t,b,kb){root.style.setProperty("--top",t+"px");root.style.setProperty("--bot",b+"px");document.body.classList.toggle("kb",!!kb);if(kb)down()}
-/* 紙：阿寶看心情挑，跟她的那句話一起送來；她按「紙」可以自己換，等阿寶下次換心情再跟著換 */
+/* 紙：阿寶看心情挑，跟它說的話一起送來；使用者按「紙」可以自己換，等阿寶下次換心情再跟著換 */
 var P=["unryu","gold","dusk","yuzen"], mem=parse(localStorage.getItem("paper"),null)||{}, mood="在這裡";
 function wear(p,t){if(P.indexOf(p)<0)return;root.dataset.skin=p;mem={p:p,t:t||mem.t||""};localStorage.setItem("paper",JSON.stringify(mem))}
 wear(mem.p||"unryu");
@@ -126,19 +126,23 @@ function paper(){var h=A?parse(A.home(),{}):{},p=h.paper;if(!p||!p.t)return;if(p
   if(root.dataset.skin===p.p){mood=p.line||mood}else mood="在這裡"; if(!$("state").dataset.w)$("state").textContent=mood}
 /* 會換圖的阿寶：整個畫面是它，畫面和表情它回話時自己挑。按「紙」→ 四張紙輪一遍 → 回到它 */
 var cur=0, now="", fc="", beat=0, spoke=0, seen="";
+/* 這個版本附了哪幾張情境圖（pic/ 底下的號碼）。電腦送來清單以外的號碼就不換，留著原本那張：去載一張沒有的圖，畫面會破一塊。加了新的圖，號碼要加進這裡 */
+var SC="1 2 3 4 5 7 8 9 10 12 13 14 15 16 17".split(" ");
 function pics(on){root.dataset.pic=on?"1":"0";localStorage.setItem("pic",root.dataset.pic)}
 pics(localStorage.getItem("pic")!=="0"); root.dataset.tab="chat";
-function scene(k){if(!k||k===now)return;now=k;clearInterval(beat);$("mood").classList.remove("on");var n=$("i"+(1-cur)),o=$("i"+cur);n.onload=function(){n.classList.add("on");o.classList.remove("on")};n.src=k.charAt(0)==="n"?"data:image/webp;base64,"+A.pic():"pic/"+k+".webp";cur=1-cur}
+function scene(k){if(!k||k===now)return;if(k.charAt(0)!=="n"&&SC.indexOf(String(k))<0)return;now=k;clearInterval(beat);$("mood").classList.remove("on");var n=$("i"+(1-cur)),o=$("i"+cur);n.onload=function(){n.classList.add("on");o.classList.remove("on")};n.src=k.charAt(0)==="n"?"data:image/webp;base64,"+A.pic():"pic/"+k+".webp";cur=1-cur}
 function look(x){var m=$("mood");if(!x||now.charAt(0)==="n"){m.classList.remove("on");return}m.src="pic/"+now+x+".webp";m.classList.add("on")}
 function mouth(s){clearInterval(beat);var end=Date.now()+1500+Math.min(45000,s.replace(/[^一-鿿a-z0-9]/gi,"").length*215),i=0,rest=0;   /* 錶唸一個字約 0.2 秒；偶爾停一拍像換氣 */
   beat=setInterval(function(){if(Date.now()>end){clearInterval(beat);look(fc);return}if(rest>0){rest--;return}look(i++%2?fc:"f");if(i%2===0&&Math.random()<.16)rest=3},170)}
 function picked(){var d=A&&parse(A.home(),{}).scene;if(!d||d.t===seen)return;seen=d.t;fc=d.f||"";if(d.s==="new")d.s="n"+d.t;if(d.s!==now)scene(d.s);setTimeout(function(){look(fc)},1200)}
 scene("5");
 $("paper").onclick=function(){if(root.dataset.pic==="1"){pics(0);wear(P[0])}else if(root.dataset.skin===P[3])pics(1);else wear(P[P.indexOf(root.dataset.skin)+1]);paper();down()};
-/* 表情跟著話走 */
+/* 表情跟著話走（只有阿寶這一邊有畫好的表情） */
 function face(who,t){
-  var m=who==="her"?[[/累|睏|困|懶|不想/,"c3"],[/咳|冷|痛|不舒服|藥/,"c4"],[/貓|喵/,"c2"],[/謝|愛|喜歡|抱/,"c5"],[/？|\?|怎麼|為什麼/,"c6"]]:[[/辛苦|心疼|不舒服|難過|咳/,"a6"],[/抱|陪妳|回來/,"a3"],[/哈|笑|😹|😂/,"a5"],[/水|茶|吃|粥|餓/,"a4"],[/早安|晚安|嗨/,"a1"]];
-  for(var i=0;i<m.length;i++) if(m[i][0].test(t)) return m[i][1]; return who==="her"?"c1":"a2"}
+  var m=[[/辛苦|心疼|不舒服|難過/,"a6"],[/抱|陪妳|回來/,"a3"],[/哈|笑|😹|😂/,"a5"],[/水|茶|吃|粥|餓/,"a4"],[/早安|晚安|嗨/,"a1"]];
+  for(var i=0;i<m.length;i++) if(m[i][0].test(t)) return m[i][1]; return "a2"}
+/* 使用者這一邊的頭像：這個版本不附圖，用程式畫一個圓和一個人形。想放自己的圖，把 ME 換成圖檔的路徑就好 */
+var ME="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 78 78"><circle cx="39" cy="39" r="34" fill="#7d5566"/><circle cx="39" cy="31" r="11" fill="#fbf0ee"/><path d="M19 61c3-15 37-15 40 0z" fill="#fbf0ee"/></svg>');
 var last="", sent=0;
 /* 剛回話：嘴巴動一會兒，再回到平常 */
 function talk(g,fx,s){setTimeout(function(){g.src=fx+"i.webp"},Math.min(9000,1500+s.length*130))}
@@ -152,7 +156,7 @@ function draw(){
     if(m.t-prev>18e5){var w=document.createElement("p");w.className="when";w.textContent=hm(m.t);box.appendChild(w);who=""}
     var r=document.createElement("div"), b=document.createElement("div"), g=document.createElement("img"); r.className="row "+m.who; b.className="b"; b.textContent=m.text;
     var fx=face(m.who,m.text), end=!h.slice(i+1).some(function(x){return x.who===m.who}), say=m.who==="abao"&&i===h.length-1&&Date.now()-m.t<9000;
-    g.src=fx+(say?"t":end?"i":"")+".webp"; g.alt=""; if(end) g.className="live"; if(say) talk(g,fx,m.text); if(h[i+1]&&h[i+1].who===m.who&&h[i+1].t-m.t<18e5) g.style.cssText="visibility:hidden;height:30px";
+    g.src=m.who==="her"?ME:fx+(say?"t":end?"i":"")+".webp"; g.alt=""; if(end) g.className="live"; if(say) talk(g,fx,m.text); if(h[i+1]&&h[i+1].who===m.who&&h[i+1].t-m.t<18e5) g.style.cssText="visibility:hidden;height:30px";
     if(m.who==="her"){r.appendChild(b);r.appendChild(g)} else {r.appendChild(g);r.appendChild(b)}
     box.appendChild(r); prev=m.t; who=m.who});
   var z=h[h.length-1]; if(z&&z.who==="abao"&&z.t>spoke){if(Date.now()-z.t<9000)setTimeout(function(){mouth(z.text)},spoke?300:900);spoke=z.t}
@@ -161,19 +165,20 @@ function wait(h){
   if(h.some(function(m){return m.who==="abao"&&m.t>sent})) sent=0;
   if(!sent){if($("state").dataset.w){$("state").textContent=mood;$("state").dataset.w=""}return}
   $("state").dataset.w="1"; $("state").textContent=Date.now()-sent>45000?"還沒回，電腦可能關著。話有留著":"在想怎麼回妳…"}
-/* 觸感（12-05 👤「手機上也做觸感互動，就像手錶一樣」）：在空白的地方摸她。不送出、不叫雲端，表情是畫好的那六種。
-   慢慢摸＝害羞輕震；快速來回搔＝大笑短震（搔太久會抗議）；按住不放＝牽住、長震；6 秒內摸三次＝彩蛋。 */
+/* 觸感互動：手機跟手錶一樣，在畫面空白的地方可以摸摸阿寶。不送出、不叫雲端，表情是畫好的那六種。
+   慢慢摸＝害羞輕震；快速來回搔＝大笑短震（搔太久會抗議）；按住不放＝牽住、長震；6 秒內摸三次＝彩蛋。
+   摸了幾下會附在下一句話後面（touched），讓回話的那一端知道剛剛發生了什麼。 */
 var T={n:0,pets:[],ts:0,act:"",log:{摸:0,搔:0,牽:0},at:0};
 function buzz(p){try{A&&A.buzz&&A.buzz(p)}catch(e){}}
 function poke(s,x,p){var e=$("poke");e.textContent=s;e.classList.add("on");clearTimeout(T.hide);T.hide=setTimeout(function(){e.classList.remove("on")},1700);
   clearInterval(beat);if(x)look(x);if(p)buzz(p);clearTimeout(T.back);T.back=setTimeout(function(){look(fc)},2600);T.at=Date.now()}
-var TK=["好癢啦！","哈哈哈住手～","癢死了啦😆","妳是故意的對不對！"],PT=["嘿嘿⋯⋯","被摸頭了☺️","再摸一下也可以","喜歡妳摸我頭"];
+var TK=["好癢啦！","哈哈哈住手～","癢死了啦😆","妳是故意的對不對！"],PT=["嘿嘿⋯⋯","被摸頭了☺️","再摸一下也可以","再一下下"];
 function tick(){var now=Date.now();if(T.act==="搔"){var d=now-T.ts;
-  if(d>6000)poke("再弄我要咬妳一口喔😤","d","80");else if(d>3200)poke("不要一直弄我～","d","40,40,40");else poke(TK[T.n++%4],"b","35,30,35");T.log.搔++}}
+  if(d>6000)poke("再弄我要生氣囉😤","d","80");else if(d>3200)poke("不要一直弄我～","d","40,40,40");else poke(TK[T.n++%4],"b","35,30,35");T.log.搔++}}
 (function(){var s=$("p-chat"),x0,y0,lx,dir=0,flips=0,dist=0,t0,hold,iv,on=false;
   function skip(e){return root.dataset.pic!=="1"||e.target.closest(".thread,form,button,nav,.chips")}
   s.addEventListener("pointerdown",function(e){if(skip(e))return;on=true;x0=lx=e.clientX;y0=e.clientY;dir=0;flips=0;dist=0;t0=Date.now();T.act="";
-    hold=setTimeout(function(){if(dist<14){T.act="牽";T.log.牽++;poke("牽住了，不放開喔","a","300")}},650)});
+    hold=setTimeout(function(){if(dist<14){T.act="牽";T.log.牽++;poke("牽住了","a","300")}},650)});
   s.addEventListener("pointermove",function(e){if(!on)return;var dx=e.clientX-lx;dist+=Math.abs(dx)+Math.abs(e.clientY-y0)*.2;y0=e.clientY;
     if(Math.abs(dx)>5){var d=dx>0?1:-1;if(dir&&d!==dir)flips++;dir=d;lx=e.clientX}
     if(dist>14)clearTimeout(hold);
@@ -184,12 +189,12 @@ function tick(){var now=Date.now();if(T.act==="搔"){var d=now-T.ts;
     T.act=""}
   s.addEventListener("pointerup",up);s.addEventListener("pointercancel",up)})();
 function touched(){var l=T.log,b=[];if(Date.now()-T.at<180000){if(l.摸)b.push("摸了你的頭 "+l.摸+" 下");if(l.搔)b.push("搔你癢 "+l.搔+" 下");if(l.牽)b.push("牽了你的手")}
-  T.log={摸:0,搔:0,牽:0};return b.length?"（手機註：她剛剛"+b.join("、")+"）":""}
+  T.log={摸:0,搔:0,牽:0};return b.length?"（手機註：對方剛剛"+b.join("、")+"）":""}
 function say(t){t=(t||"").trim(); if(!t||!A) return false; t+=touched(); if(!A.send(t)){$("state").textContent="沒送出去，再試一次";return false} sent=Date.now(); draw(); return true}
 function heard(t){say(t)}
 $("form").onsubmit=function(e){e.preventDefault(); if(say($("txt").value)) $("txt").value=""};
 $("mic").onclick=function(){ if($("txt").value.trim()) $("form").onsubmit(new Event("submit")); else if(A&&!A.mic()) $("state").textContent="這支手機叫不出語音輸入，用鍵盤的麥克風試試"};
-/* 💬 即時語音（12-06 👤「對，陪伴聊天」）：通行證由家裡電腦用同一份記憶包做（OpenAI 金鑰不進手機）；
+/* 💬 即時語音：通行證由家裡電腦用同一份記憶包做（OpenAI 金鑰不進手機）；
    聊完的一來一回 A.rtLog → 電腦同步首頁時帶回去，存成「回話」，手錶阿寶和每晚整理都讀得到。要動手的事 → say()，走原本那條路。 */
 var V={pc:null,dc:null,mic:null,t0:0,her:"",tm:null,done:{},out:{}};
 function vlog(her,ab){try{A.rtLog(JSON.stringify({t:new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16),her:her,abao:ab}))}catch(e){}}
@@ -200,18 +205,18 @@ function vend(why){if(V.her)vlog(V.her,"");clearInterval(V.tm);try{V.dc&&V.dc.cl
 async function vstart(){
   if(V.pc)return vend("聊完了 💜");
   var p=parse(A&&A.rt?A.rt():"",{});
-  if(!p.value||p.expires_at*1000<Date.now()+60000){$("state").textContent="還沒拿到通行證（家裡電腦開著的話，十分鐘內會送來）";return}
+  if(!p.value||p.expires_at*1000<Date.now()+60000){$("state").textContent="還沒拿到通行證，或舊的過期了。要電腦送一張過來，做法在 docs/realtime-voice.md";return}   /* 送的那一支沒有附，不要說「等一下就會來」 */
   $("vc").hidden=false;$("vcl").textContent="";$("vct").textContent="0:00";vshow("接通中…");
   try{
     var pc=new RTCPeerConnection();V.pc=pc;
     pc.ontrack=function(e){$("vca").srcObject=e.streams[0]};
-    pc.onconnectionstatechange=function(){var s=pc.connectionState;if(V.pc===pc&&(s==="failed"||s==="disconnected"||s==="closed"))vend("通話斷線了 📵 再按一次「聊」就能接回來")};   /* 12-07：以前斷了畫面還寫「在聽妳說」 */
+    pc.onconnectionstatechange=function(){var s=pc.connectionState;if(V.pc===pc&&(s==="failed"||s==="disconnected"||s==="closed"))vend("通話斷線了 📵 再按一次「聊」就能接回來")};   /* 不處理的話，線斷了畫面還會一直寫「在聽妳說」 */
     V.mic=await navigator.mediaDevices.getUserMedia({audio:true});pc.addTrack(V.mic.getTracks()[0]);
     var dc=pc.createDataChannel("oai-events");V.dc=dc;dc.onmessage=vmsg;
     var o=await pc.createOffer();await pc.setLocalDescription(o);
     var ans=A.rtSdp(o.sdp,p.value,"");if(/^ERR/.test(ans))throw new Error(ans);
     await pc.setRemoteDescription({type:"answer",sdp:ans});
-    try{A&&A.awake&&A.awake(true)}catch(e){}   /* 12-07：通話中螢幕不關（暗暗亮著），不然 10 分鐘螢幕保護一來就斷 */
+    try{A&&A.awake&&A.awake(true)}catch(e){}   /* 通話中螢幕不關（暗暗亮著）：螢幕一逾時，網頁就被暫停，通話跟著斷 */
     V.t0=Date.now();var mx=(p.max_min||20)*6e4;
     V.tm=setInterval(function(){var s=Math.floor((Date.now()-V.t0)/1000);$("vct").textContent=Math.floor(s/60)+":"+("0"+s%60).slice(-2);
       if(Date.now()-V.t0>mx)vend("聊了 "+(p.max_min||20)+" 分鐘，先休息一下 💜")},1000);
@@ -221,7 +226,7 @@ async function vstart(){
 function vmsg(ev){var e=parse(ev.data,{}),t=e.type||"";
   if(t==="input_audio_buffer.speech_started")vshow("在聽妳說 👂");
   else if(t==="conversation.item.input_audio_transcription.completed"){var h=(e.transcript||"").trim();
-    if(h&&(/[\u4e00-\u9fff]/.test(h)||h.length>=12)){V.her=(V.her?V.her+" ":"")+h;vcap("her",h)}}   /* 很短又沒有中文＝雜音（12-06 被聽成韓文、泰文）→ 不記 */
+    if(h&&(/[\u4e00-\u9fff]/.test(h)||h.length>=12)){V.her=(V.her?V.her+" ":"")+h;vcap("her",h)}}   /* 很短又沒有中文＝多半是雜音（背景聲會被聽成韓文、泰文）→ 不記。平常不講中文的話要改掉這條 */
   else if(t==="response.output_audio_transcript.done"){var a=(e.transcript||"").trim();if(a)V.out[e.response_id||"x"]=a;try{a&&mouth(a)}catch(x){}}
   else if(t==="response.done"&&e.response&&e.response.status!=="completed"){delete V.out[e.response.id||"x"];vshow("在聽妳說 👂")}   /* 被打斷：半句不存 */
   else if(t==="response.created"||t==="response.output_audio.delta")vshow("阿寶在說 💬");
@@ -234,7 +239,7 @@ function vmsg(ev){var e=parse(ev.data,{}),t=e.type||"";
 function vout(id,out){try{V.dc.send(JSON.stringify({type:"conversation.item.create",item:{type:"function_call_output",call_id:id,output:out}}));V.dc.send(JSON.stringify({type:"response.create"}))}catch(e){}}
 function vtool(n,id,args){if(!id||V.done[id])return;V.done[id]=1;var a=parse(args,{});
   if(n==="hand_to_home"){vout(id,JSON.stringify({ok:!!(a.text&&say(a.text))}));return}
-  if(n==="look"||n==="recall"||n==="search_web"){vshow("我去查一下 🔎");if(!(A&&A.rtTool&&A.rtTool(id,n,args)))vout(id,"這支手機查不了。");return}   /* 12-06 查東西：中轉站做，回來叫 rtToolDone */
+  if(n==="look"||n==="recall"||n==="search_web"){vshow("我去查一下 🔎");if(!(A&&A.rtTool&&A.rtTool(id,n,args)))vout(id,"這支手機查不了。");return}   /* 查東西：中轉站做，回來叫 rtToolDone */
   vout(id,"沒有這個工具。")}
 window.rtToolDone=function(id,text){if(V.dc)vout(id,text)};
 $("vcall").onclick=vstart;$("vcx").onclick=function(){vend("聊完了 💜")};
@@ -245,10 +250,10 @@ function today(){ if(!A) return; var b=parse(A.body(),{});
   $("age").textContent=b.data_age_min>=0?"手錶資料："+ago(b.data_age_min):"還沒有手錶資料";
   if(b.hr&&b.hr.last){$("hr").textContent=Math.round(b.hr.last);$("hr2").textContent=ago(b.hr.age_min)+(b.hr.min?"，最近 "+Math.round(b.hr.min)+"～"+Math.round(b.hr.max):"")}
   if(b.batt!=null&&b.batt>=0) $("batt").textContent=b.batt+"%";
-  $("worn").textContent=b.charging===true?"充電中":b.on_body===true?"戴著":b.on_body===false?"沒戴":"";
+  var w=b.on_body;$("worn").textContent=b.charging===true?"充電中":w==="on"||w==="inferred_on"?"戴著":w==="off"?"沒戴":"";   /* 手機給的是字，不是 true／false（BodyNow.kt 的 onBodyOf）；unknown＝不知道，不寫 */
   var h=parse(A.home(),{});week(h.week);left(h);sheet(h.sheet);
   if(b.skin&&b.skin.last) $("skin").textContent=b.skin.last+"°"}
-/* 12-06 慢性病日記：今天的吃藥、症狀、收支（電腦每十分鐘送來），一鍵複製貼進三星筆記 */
+/* 今天的單子：電腦整理好的一段文字（要放什麼由電腦決定，定時送來），一鍵複製，貼到自己的筆記本裡 */
 function sheet(s){var c=$("sheet");if(!s){if(c)c.hidden=true;return}
   if(!c){c=document.createElement("div");c.className="card";c.id="sheet";$("p-day").appendChild(c)}
   c.hidden=false;c.textContent="";var pre=el("pre","",s);pre.style.cssText="white-space:pre-wrap;font:inherit;margin:0 0 10px";c.appendChild(pre);

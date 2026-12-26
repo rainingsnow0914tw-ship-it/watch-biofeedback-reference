@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """One-line, evidence-limited exercise window summary.
 
+    python 運動摘要.py 2026-01-05T10:00 2026-01-05T10:45
+
+An activity-looking watch window is only a candidate until the wearer presses the
 exercise marker. Duration is the supplied observation window, not a medical or
 training-duration inference. Times are the watch's local clock."""
 
 from __future__ import annotations
 
+import argparse
 import statistics
-import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from 覆蓋率 import classify, load_records
+import utf8_output
 
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "生理資料" / "手錶橋接"
@@ -112,9 +116,9 @@ def one_line(data_dir: Path, start: datetime, end: datetime) -> str:
 
 
 if __name__ == "__main__":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    print(one_line(DATA_DIR, datetime(2026, 9, 21, 14, 54),
-                   datetime(2026, 9, 21, 16, 43)))
+    utf8_output.on()
+    ap = argparse.ArgumentParser(description="一段時間的運動摘要，一行")
+    for name in ("start", "end"):
+        ap.add_argument(name, type=datetime.fromisoformat, help="手錶的當地時間，例：2026-01-05T10:00")
+    args = ap.parse_args()
+    print(one_line(DATA_DIR, args.start, args.end))

@@ -3,7 +3,12 @@ package com.example.watchbridge.phone
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-
+/**
+ * 📱 手機在哪：口袋／包包、桌上、桌上螢幕朝下、拿在手上、貼耳講電話、立著放。純函式，感測器那半在 PhoneSpot.kt。
+ *
+ * 為什麼要分：只看「螢幕亮」的話，一則通知把放在桌上的手機點亮，也會被當成有人在滑手機。
+ * 所以亮屏那一刻看一眼：平放而且不動＝桌上被通知點亮；有在晃＝拿在手上。
+ */
 object PhoneSpotPolicy {
     enum class Spot(val zh: String) {
         POCKET("口袋／包包"), TABLE("桌上"), TABLE_DOWN("桌上（螢幕朝下）"), HAND("拿在手上"),

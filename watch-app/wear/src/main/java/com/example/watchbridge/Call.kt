@@ -44,7 +44,20 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
-
+/**
+ * 📞 錶上的即時語音通話：錶當話筒，手機負責連線。
+ * 手機那一半是 mobile 的 WatchCall.kt，整套怎麼接看 docs/watch-call.md。
+ *
+ * 錶只做三件事：① 錄音（16kHz，μ-law 壓一半）用藍牙 ChannelClient「/call」串流給手機；② 把手機送回來的聲音從喇叭播出來；
+ *   ③ 手機說「停」（人插話了）就立刻把還沒播的丟掉。連 OpenAI、記憶、工具都在手機和電腦，錶不碰。
+ *
+ * 回音（錶同時是麥克風也是喇叭）：走「通話」這條音訊路（VOICE_COMMUNICATION＋MODE_IN_COMMUNICATION），讓系統的消回音器
+ *   知道喇叭在放什麼。萬一某些情況消不乾淨，可以切「輪流講」模式（阿寶講話時麥克風靜音，想插話點一下臉）。
+ *
+ * 螢幕暗掉也不能停：錄音和播放放在前景服務（microphone 型）＋ wakelock，畫面只是遙控器。
+ *
+ * 關掉：不開「阿寶電話」就完全不會跑。要拔掉：刪這支＋manifest 的 CallActivity／CallService＋Diag 裡 call_ 開頭的指令。
+ */
 object CallCodec {
     private val table = ShortArray(256) { i ->
         val u = i.inv() and 0xFF
@@ -100,7 +113,7 @@ class CallService : Service() {
         @Volatile var why = ""
         @Volatile var startedAt = 0L
         @Volatile var level = 0f          // 麥克風音量 0～1，畫面的聲波條用
-        @Volatile var petHint = ""        // 家裡的腦這通想帶哪隻寵物（手機開頭傳來；空的就一天輪一隻）
+        @Volatile var petHint = ""        // 這通要帶的寵物，由家裡那一端指定（手機開頭傳來；空的就一天輪一隻）
         @Volatile var demoLevel = false   // 預覽：沒有通話時給一個假的音量
         private val outLv = java.util.ArrayDeque<LongArray>()   // 阿寶聲音的音量：[幾點播到, 音量×1000]，畫面的嘴巴和光圈用
         fun pushOut(at: Long, lv: Float) = synchronized(outLv) { outLv.addLast(longArrayOf(at, (lv * 1000).toLong())); while (outLv.size > 200) outLv.removeFirst() }
@@ -223,8 +236,8 @@ class CallService : Service() {
                 (bt ?: sp)?.let { am.setCommunicationDevice(it) }
             } else @Suppress("DEPRECATION") { am.isSpeakerphoneOn = true }
         }
-        
-        //   131 版一開始就設音量（那時還沒切到喇叭，設到別的裝置上）、掛斷又把舊值「還原」到喇叭上 → 喇叭的通話音量被壓到最小。
+        // 通話音量是「每個輸出裝置各記一份」，而切到喇叭是非同步的。
+        //   第一版一開始就設音量（那時還沒切到喇叭，設到別的裝置上）、掛斷又把舊值「還原」到喇叭上 → 喇叭的通話音量被壓到最小。
         //   現在：等真的切到喇叭才設；之後再補設兩次；掛斷不還原（這條音量只有阿寶電話在用）。
         if (!alarm) Thread({
             for (i in 0 until 3) {
@@ -354,7 +367,6 @@ class CallService : Service() {
     override fun onDestroy() { if (!closed) hangup("通話被系統關掉了", tellPhone = true); super.onDestroy() }
 }
 
-
 /** 一隻寵物＝assets/pets/ 底下一個 json。格式看 cat.json（那隻是我們自己畫的，可以公開）。 */
 class Pet(val id: String, val cols: Int, val rows: Int, val widthPct: Double, val palette: Map<Char, Int>, val frames: Map<String, Array<String>>,
           val listenBubble: String, val thinkIntro: List<Pair<String, Long>>, val thinkLoop: List<Pair<String, Long>>, val thinkBubble: String,
@@ -364,10 +376,11 @@ object Pets {
     private const val DIR = "pets"
     fun ids(ctx: Context): List<String> = runCatching { ctx.assets.list(DIR)!!.filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.sorted() }.getOrDefault(emptyList())
 
-    
+    /** 帶哪一隻。模式（CallPrefs.petMode）：abao＝讓家裡那一端選（預設；通行證附 pet，沒給就一天輪一隻）、
+     *  daily＝一天輪一隻、random＝每通隨機、其他字＝固定那一隻的 id。 */
     fun choose(ctx: Context): String {
         val all = ids(ctx); if (all.isEmpty()) return ""
-        val daily = all[((java.time.LocalDate.now().toEpochDay() + 1) % all.size).toInt()]   
+        val daily = all[((java.time.LocalDate.now().toEpochDay() + 1) % all.size).toInt()]   // 照錶自己的日期輪，同一天都是同一隻
         return when (val m = CallPrefs.petMode(ctx)) {
             "abao" -> CallService.petHint.takeIf { it in all } ?: daily
             "daily" -> daily
@@ -388,6 +401,13 @@ object Pets {
     }.getOrElse { Log.w(CallService.TAG, "寵物檔讀不到（$id）：$it"); Pet("", 1, 1, 1.0, emptyMap(), emptyMap(), "", emptyList(), emptyList(), "") }
 }
 
+/**
+ * 通話畫面：阿寶的頭，加一隻滿錶面亂走的寵物。
+ *   · 阿寶的頭佔錶面 66%（圓心在 44% 高），沒有狀態字，用動作分三種：
+ *     說話＝嘴巴開合＋跟著自己的音量跳＋紫色光圈往外擴；在聽＝青色聲波條繞一圈、跟著麥克風的音量跳、頭微歪；在想＝三顆金點繞圈、左右晃。
+ *   · 寵物不擋臉、不擋掛斷；哪一隻、長怎樣都在 assets/pets/ 的檔裡。
+ *   · 字幕、掛斷、音量 －＋ 在 CallActivity。畫面關掉通話不會斷。
+ */
 class CallStage(ctx: Context) : android.view.View(ctx) {
     private fun bmp(name: String): android.graphics.Bitmap? =
         resources.getIdentifier(name, "drawable", context.packageName).takeIf { it != 0 }?.let { android.graphics.BitmapFactory.decodeResource(resources, it) }
@@ -403,7 +423,7 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
     var onFace: (() -> Unit)? = null
 
     // 🐾 寵物：外觀全部讀 assets/pets/<id>.json（像素格、調色盤、大小、「在想」時做什麼），這裡只管怎麼走。
-    
+    //   外觀和程式分開：加新寵物＝丟一個檔進去。
     private val pet = Pets.load(ctx, Pets.choose(ctx))
     private val petBmps = HashMap<String, android.graphics.Bitmap>()
     private var pad = 0f
@@ -453,7 +473,7 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
         return d
     }
     private class Look(var key: String = "stand", var extraY: Double = 0.0, var bub: String = "", var bubA: Float = 0f, var bubUp: Double = 15.0)
-    /** 說話／聽的時候：有玩具的寵物在玩玩具。照定案預覽（設計文件/通話動畫預覽.html 的 toyStep）。 */
+    /** 說話／聽的時候：有玩具的寵物在玩玩具。 */
     private fun toyStep(t: Long, td: Double, dt: Double, vv: Float): Look {
         val k = pet.toy; val o = Look()
         if (toyKind != k) { toyKind = k; pickToy(); bx = btx; by = bty; fishOn = true; eatUntil = 0; carryUntil = 0 }
@@ -529,12 +549,12 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
     private fun clearPath(x: Double, y: Double): Boolean { for (k in 1..40) if (!inside(px + (x - px) * k / 40, py + (y - py) * k / 40)) return false; return true }
     private fun pick() { for (i in 0 until 300) { val x = Math.random() * 70; val y = Math.random() * 90
         if (inside(x, y) && Math.hypot(x - px, y - py) > 18 && clearPath(x, y)) { tx = x; ty = y
-            legSpeed = if (Math.random() < 0.2) 1.8 else 0.4 + Math.random() * 1.1      
+            legSpeed = if (Math.random() < 0.2) 1.8 else 0.4 + Math.random() * 1.1      // 每段路的速度隨機
             return } } }
     private fun walk(dt: Double, speed: Double): Boolean {
         val dx = tx - px; val dy = ty - py; val dist = Math.hypot(dx, dy)
         if (dist < 1.2) { pick(); return false }
-        if (Math.random() < dt * 0.3) { pause = 0.3 + Math.random() * 1.2; return true }   
+        if (Math.random() < dt * 0.3) { pause = 0.3 + Math.random() * 1.2; return true }   // 隨機停頓
         val st = minOf(dist, speed * legSpeed * dt); px += dx / dist * st; py += dy / dist * st
         if (Math.abs(dx) > 0.3) face = if (dx > 0) 1 else -1
         return true
@@ -637,7 +657,7 @@ class CallStage(ctx: Context) : android.view.View(ctx) {
                 else { val moving = walk(dt, 12.0); if (!moving && Math.random() < 0.7) pause = 1.2 + Math.random() * 1.5; key = if ((t / 170) % 2 == 1L) "stand" else "step" }
             }
             else -> {       // 在想：走到阿寶旁邊的黑底，停下來做牠自己的事（打筆電、洗臉…寫在寵物檔的 think 裡；做事時不動）
-                
+                // 先走到旁邊再做事：道具的顏色要襯在黑色背景上才清楚。離哪邊近就走哪邊，道具朝外
                 if (thinkStart == 0L) {
                     val dx = tx - px; val dy = ty - py; val dist = Math.hypot(dx, dy)
                     if (dist < 1.5) { px = tx; py = ty; thinkStart = t }
@@ -690,10 +710,10 @@ class CallActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         if (android.os.Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
-        
+        // 通話中螢幕不關：逾時暗掉的話，通話明明還在，看起來卻像斷了。掛斷後旗子拿掉。
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        
-        //   setTurnScreenOn 在這支錶上叫不亮 → 跟提醒卡一樣用會把螢幕叫醒的 wakelock 補一槍。
+        // 螢幕暗著的時候也可能開通話（電腦遠端開、或從卡片開），要自己把螢幕點亮：
+        //   實測 setTurnScreenOn 不一定叫得亮 → 跟提醒卡一樣，用會把螢幕叫醒的 wakelock 補一槍。
         wakeScreen()
         intent.getStringExtra("pet")?.let { CallPrefs.setPetMode(this, it) }   // 隱藏設定：am start … --es pet <寵物 id>／daily／random／abao
         val dm = resources.displayMetrics
@@ -736,7 +756,7 @@ class CallActivity : Activity() {
         val states = listOf("speaking", "listening", "thinking")
         var i = 0
         val r = object : Runnable { override fun run() {
-            CallService.state = states[i % 3]; CallService.caption = if (i % 3 == 0) "我在，妳，妳說吧，我在聽 💜" else ""
+            CallService.state = states[i % 3]; CallService.caption = if (i % 3 == 0) "我在，寶貝，妳說吧，我在聽 💜" else ""
             CallService.demoLevel = true; i++
             if (i <= 9) h.postDelayed(this, if ((i - 1) % 3 == 2) 7000L else 4000L) else { CallService.demoLevel = false; CallService.state = "idle"; finish() }
         } }

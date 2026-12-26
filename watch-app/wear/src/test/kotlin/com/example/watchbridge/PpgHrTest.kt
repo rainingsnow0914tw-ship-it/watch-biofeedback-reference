@@ -5,7 +5,10 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
-/** Standalone offline test (11-07 code100)：合成 PPG 波形 → PpgHr 算出的 bpm 要對；雜訊不可以被說成心跳。 */
+/**
+ * 離線測試（自帶 main，不用 JUnit）：合成 PPG 波形 → PpgHr 算出的 bpm 要對；雜訊不可以被說成心跳。
+ * 想拿自己的真實綠光試：把錶上 files/ppg_raw/ 的 json 拉回電腦，第一個參數給那個資料夾。
+ */
 object PpgHrTest {
     /** 合成一段綠光 PPG：每拍＝收縮峰＋重搏切跡小峰，疊上大 DC、呼吸漂移、雜訊；時間戳 25Hz 加抖動。 */
     private fun synth(
@@ -86,11 +89,11 @@ object PpgHrTest {
         case("too short (5 s) -> null") { val (t, v) = synth(70.0, seconds = 5.0); check(PpgHr.estimate(t, v) == null) }
         case("mismatched arrays -> null") { check(PpgHr.estimate(LongArray(100), DoubleArray(99)) == null) }
 
-        // 真實綠光（code104）：錶上 PPG_NOW 量的、同 30 秒系統心率 ref_hr 當標準答案。
-        
-        val realDir = java.io.File("../生理資料/ppg_raw")
-        val real = realDir.listFiles { f -> f.name.endsWith(".json") }?.sortedBy { it.name }.orEmpty()
-        if (real.isEmpty()) println("SKIP real PPG windows（${realDir.path} 沒有檔案）")
+        // 真實綠光（選用）：錶上 PPG_NOW 量的、同 30 秒的系統心率 ref_hr 當標準答案。
+        // 那是身體資料，不放進程式碼倉庫；沒給資料夾就跳過，並且說一聲。
+        val real = args.firstOrNull()?.let { java.io.File(it) }
+            ?.listFiles { f -> f.name.endsWith(".json") }?.sortedBy { it.name }.orEmpty()
+        if (real.isEmpty()) println("SKIP real PPG windows（沒有給資料夾，或裡面沒有檔案）")
         for (f in real) {
             val s = f.readText()
             fun arr(key: String): List<Double> =
@@ -108,7 +111,7 @@ object PpgHrTest {
         // 什麼時候量
         val M = 60_000L
         case("policy: HR dead 10 min, never tried -> try (only if ENABLED)") { check(PpgHrPolicy.shouldTry(10 * M, Long.MAX_VALUE, false, false, true) == PpgHrPolicy.ENABLED) }
-        case("code104: PPG off by default (sensors.sec crashes when PPG tracker closes)") { check(!PpgHrPolicy.ENABLED) }
+        case("PPG off by default (the sensor driver can crash when the PPG tracker closes)") { check(!PpgHrPolicy.ENABLED) }
         case("policy: HR fresh -> no") { check(!PpgHrPolicy.shouldTry(9 * M, Long.MAX_VALUE, false, false, true)) }
         case("policy: tried 5 min ago -> wait") { check(!PpgHrPolicy.shouldTry(30 * M, 5 * M, false, false, true)) }
         case("policy: tried 10 min ago -> try again (only if ENABLED)") { check(PpgHrPolicy.shouldTry(30 * M, 10 * M, false, false, true) == PpgHrPolicy.ENABLED) }

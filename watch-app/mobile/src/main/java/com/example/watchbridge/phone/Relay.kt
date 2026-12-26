@@ -7,16 +7,32 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
-
+/**
+ * 雲端中轉站：人在外面時，手機跟家裡電腦之間的那座橋。
+ *
+ * 在家：電腦走 Wi-Fi 直接問這支 App（/said、/say），快。
+ * 在外面：電腦找不到手機了，兩邊都改成「往外打」同一個網址：
+ *   錶說一句 → 這裡 POST /said 到中轉站 → 電腦拿去想 → 電腦 POST /say 到中轉站 → 這裡 GET /say 拿回來 → 轉給錶。
+ *
+ * 為什麼不用 VPN 把手機接回家裡網路：Android 一次只能開一個 VPN，已經在用別的 VPN 的手機就接不了；中轉站不佔那個位子。
+ *
+ * 省電：剛講過話的 10 分鐘內每 2 秒去拿一次，剛送出一句話的 30 秒內每 1 秒一次；平常每 60 秒一次
+ *   （電腦主動傳來的卡最多晚一分鐘）。
+ * 設定：電腦在家時 POST /relay_config {url, token} 寫進來，不寫死在程式裡。沒設定就完全不連。
+ *
+ * ⚠ 設定了中轉站之後，手機會每 5 分鐘把身體現況送上去：心率、皮膚溫度、動作量、
+ *   正在用的 App（有給使用情況權限才有）、手機的位置（有給定位權限才有，小數四位，大約十公尺）。
+ *   目的是電腦關機時雲端的腦也看得到。這些會離開你的手機；不想要就不要設定中轉站。
+ */
 object Relay {
     private const val TAG = "WatchBridgePhone"
     private const val PREF = "relay"
     private const val ACTIVE_MS = 10 * 60_000L
-    private const val FAST_MS = 2_000L   
+    private const val FAST_MS = 2_000L   // 對話中每 2 秒問一次；再慢，一來一回會覺得在等
     private const val SLOW_MS = 60_000L
 
     @Volatile private var lastSaidAt = 0L
-    @Volatile private var burstUntil = 0L   
+    @Volatile private var burstUntil = 0L   // 剛送出一句話 → 30 秒內每 1 秒問（回話多半在幾秒後就到）
     @Volatile private var running = false
     private const val BURST_MS = 1_000L
     private const val BURST_WINDOW_MS = 30_000L
@@ -34,12 +50,12 @@ object Relay {
         start(ctx)
     }
 
-    
-    
+    // 送不出去的話先留著排隊：剛出門時行動網路斷斷續續，POST 一次失敗就丟的話，雲端根本不會知道有這句。
     private val outbox = java.util.concurrent.ConcurrentLinkedQueue<JSONObject>()
     private const val OUTBOX_MAX = 50
     @Volatile private var lastOfflineCardAt = 0L
 
+    /** 剛在錶上說了話：送一份到中轉站（電腦在家時用不到，但送很便宜），並進入 10 分鐘的快輪詢。 */
     fun onSaid(ctx: Context, text: String, tWatch: Long, node: String?) {
         lastSaidAt = System.currentTimeMillis()
         burstUntil = lastSaidAt + BURST_WINDOW_MS
@@ -48,22 +64,26 @@ object Relay {
         while (outbox.size > OUTBOX_MAX) outbox.poll()
         thread(isDaemon = true) { flushOutbox(ctx) }
         thread(isDaemon = true) {
-            pushBody(ctx, force = true)   
-            freshenBody(ctx)              // 11-13 code32：再叫錶立刻送一輪，拿到新的再補送一份
+            pushBody(ctx, force = true)   // 一開口就補一份身體現況（另一條線，不拖慢那句話）
+            freshenBody(ctx)              // 再叫錶立刻送一輪，拿到新的再補送一份
         }
     }
 
-    // ── 身體現況送雲端（2026-11-12 code30）：電腦關機時雲端備用腦才看得到心率／皮膚溫 ──
+    // ── 身體現況送雲端：電腦關機時，雲端的備用腦才看得到心率／皮膚溫 ──
     @Volatile private var lastBodyAt = 0L
     @Volatile private var lastKickAt = 0L
 
-    
+    /**
+     * 錶每 10 分鐘才送一輪資料給手機，所以雲端看到的永遠是 0～10 分鐘前的。
+     * 使用者一開口就叫錶「現在送」（send_now，走藍牙、不靠網路），等手機上的檔案真的變新了再補送一份。
+     * 一分鐘內只叫一次：對話時常常連講好幾句。
+     */
     private fun freshenBody(ctx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastKickAt < 60_000L) return
         lastKickAt = now
-        
-        
+        // 人不在家裡 Wi-Fi 才主動要一次新的定位（另一條線，跟下面叫錶送資料同時進行，不多等）。
+        //   平常不開 GPS：系統現成的「最近一次位置」夠用；只有在車上、而且沒有別的 App 在定位時，它會一直是舊的。
         val locThread = Thread {
             runCatching {
                 if (!PhoneContext.snapshot(ctx).optBoolean("home")) {
@@ -114,9 +134,9 @@ object Relay {
             } catch (e: Exception) {
                 Log.w(TAG, "中轉站 /said 送不到（留著重試，剩 ${outbox.size}）：${e.message}")
                 burstUntil = System.currentTimeMillis() + BURST_WINDOW_MS   // 有話沒送出去就保持每秒重試
-                
+                // 網路還沒接上的時候，錶上什麼都沒有，人只能猜是不是壞了，然後一直重講。
                 //   出門在外（不在家裡 Wi-Fi）、這句已經卡 8 秒以上 → 錶上先跳一張卡（只震不唸），3 分鐘內不重複。
-                
+                //   在家不跳：在家是電腦走 Wi-Fi 直接來拿，雲端這條送不到不影響回話。
                 val nowMs = System.currentTimeMillis()
                 if (nowMs - item.optLong("queued_at") > 8_000L && nowMs - lastOfflineCardAt > 3 * 60_000L
                     && runCatching { !PhoneContext.isHome(ctx) }.getOrDefault(false)) {
@@ -140,16 +160,16 @@ object Relay {
         thread(isDaemon = true, name = "relay-poll") {
             while (true) {
                 if (configured(app)) {
-                    if (outbox.isNotEmpty()) flushOutbox(app)   
+                    if (outbox.isNotEmpty()) flushOutbox(app)   // 先把沒送出去的話補送
                     runCatching { pollOnce(app) }.onFailure { Log.w(TAG, "中轉站 /say 拿不到：${it.message}") }
                     pushBody(app)   // 每 5 分鐘一份（裡面自己擋）
                 }
-                // 10-19 10:45 量到 60 秒：以前「問之前」就決定睡多久，剛拿到阿寶的話也照慢的睡。改成問完再決定。
+                // 「問之前」就決定睡多久的話，剛拿到話那一輪也會照慢的睡（實測對話中會空等 60 秒），所以問完再決定。
                 val now = System.currentTimeMillis()
                 val wait = when {
                     now < burstUntil -> BURST_MS
                     now - lastSaidAt < ACTIVE_MS -> FAST_MS
-                    undelivered -> DeliverPolicy.RETRY_MS   // code35：有一則錶還沒收到，快一點再試
+                    undelivered -> DeliverPolicy.RETRY_MS   // 有一則錶還沒收到，快一點再試
                     else -> SLOW_MS
                 }
                 try { Thread.sleep(wait) } catch (_: InterruptedException) { return@thread }
@@ -162,7 +182,7 @@ object Relay {
         val res = get(ctx, "/say?since=$since")
         val lines = res.optJSONArray("lines") ?: return
         val serverNow = res.optLong("now", System.currentTimeMillis())
-        // code36（規則在 DeliverPolicy）：每一則各自判斷送到了沒，不再第一則卡住、後面全部等。
+        // 規則在 DeliverPolicy：每一則各自判斷送到了沒，不是第一則卡住、後面全部等。
         val ids = ArrayList<Long>()
         val todo = ArrayList<JSONObject>()
         for (i in 0 until lines.length()) {
@@ -199,7 +219,7 @@ object Relay {
             when (DeliverPolicy.next(r.n, kind, ageMs, wake)) {
                 DeliverPolicy.Next.ADVANCE -> {
                     doneIds.add(id)
-                    lastSaidAt = System.currentTimeMillis()   
+                    lastSaidAt = System.currentTimeMillis()   // 剛收到阿寶的話＝對話中，接下來也快問（多半會接著回）
                     Log.i(TAG, "中轉站 → 錶（speak=$speak，nodes=${r.n}${if (r.main) "" else "，主錶沒收到"}）：$text")
                 }
                 DeliverPolicy.Next.GIVE_UP -> {
@@ -224,13 +244,13 @@ object Relay {
     private val doneIds: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet<Long>())
     private val shownOnPhone: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet<Long>())
 
-    
+    /** 要緊的話送不到主錶 → 手機自己跳一則通知。每則一個通知編號，不互相蓋掉。鎖定畫面顯不顯示內容，跟手機自己的設定走。 */
     private fun notifyPhone(ctx: Context, id: Long, text: String) {
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) { Log.w(TAG, "改叫手機：通知被關了"); return }
         val ch = "relay_reminder_fallback"
         nm.createNotificationChannel(android.app.NotificationChannel(ch, "阿寶提醒（錶沒收到時）", android.app.NotificationManager.IMPORTANCE_HIGH)
-            .apply { description = "提醒、叫床、看家警報到了但手錶沒連上手機時，改由手機通知；錶連回來還會再送一次" })
+            .apply { description = "提醒、叫醒、警報到了但手錶沒連上手機時，改由手機通知；錶連回來還會再送一次" })
         nm.notify(7119 + (id % 5000).toInt(), android.app.Notification.Builder(ctx, ch)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("阿寶提醒（錶沒收到）").setContentText(text)
@@ -240,12 +260,14 @@ object Relay {
         Log.i(TAG, "改叫手機：$text")
     }
 
-    /** 跟 BridgeServer 的 POST /say 同一條線：speak=true 送純文字（舊版錶相容），false 才送 JSON。回送到幾個節點。 */
-    /** speak=true 且沒有附加欄位才送純文字（舊版錶相容）；否則送 JSON。 */
-    /** 11-06 code23：多 wake（睡眠部叫床 → 錶略過勿擾一定唸）。以前這裡把它丟掉了。 */
-    /** 12-07 code56：多 scene（情境圖名字，錶 code121 在卡片上放對應的阿寶）。有 scene 就一定走 JSON。 */
-    
-    
+    /**
+     * 送給錶的那一包，跟 BridgeServer 的 POST /say 同一種格式。
+     *   speak=true 而且沒有附加欄位 → 送純文字（舊版錶相容）；其他一律送 JSON。
+     *   buzz／ask／wake：見 BridgeServer 的 /say。wake 一定要帶過去，錶才會略過勿擾把人叫醒。
+     *   scene：情境圖的名字，錶會在卡片上放對應的圖。
+     *   card：這張卡的身分（電腦給的）。按卡上的「做了」時，錶會把它接在那句話尾巴送回來，
+     *         電腦才知道按的是哪一張 —— 兩則提醒同時在等的時候，光看「做了」兩個字分不出來。
+     */
     fun wireFor(text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false, scene: String = "", card: String = ""): String =
         if (!RemoteCommandPolicy.sayNeedsJson(speak, buzz, ask, wake) && scene.isBlank() && card.isBlank()) text
         else JSONObject().put("text", text).put("speak", speak).apply {
@@ -253,7 +275,7 @@ object Relay {
             if (card.isNotBlank()) put("card", card.take(24))
         }.toString()
 
-    /** n＝送到幾支錶；main＝主錶（名字有 Ultra）有沒有收到。 */
+    /** n＝送到幾支錶；main＝主錶（規矩見 WearReceiver.isMainWatch）有沒有收到。 */
     data class Sent(val n: Int, val main: Boolean)
 
     fun sendToWatch(ctx: Context, text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false): Int =
@@ -261,7 +283,7 @@ object Relay {
 
     fun sendToWatchDetailed(ctx: Context, text: String, speak: Boolean, buzz: String = "", ask: Boolean = false, wake: Boolean = false, scene: String = "", card: String = ""): Sent {
         val wire = wireFor(text, speak, buzz, ask, wake, scene, card)
-        // code35（澄體檢 F01 後半）：await 以前沒有時限，底層卡住會把整條輪詢（連同送身體資料）一起卡死。
+        // 每一個 await 都要有時限：底層卡住一次，整條輪詢（連同送身體資料）就會一起停住，而且沒有錯誤訊息。
         val nodes = runCatching {
             com.google.android.gms.tasks.Tasks.await(
                 com.google.android.gms.wearable.Wearable.getNodeClient(ctx).connectedNodes, 6, java.util.concurrent.TimeUnit.SECONDS)
@@ -274,7 +296,7 @@ object Relay {
                     com.google.android.gms.wearable.Wearable.getMessageClient(ctx)
                         .sendMessage(node.id, "/say", wire.toByteArray(Charsets.UTF_8)), 8, java.util.concurrent.TimeUnit.SECONDS)
                 sent++
-                if (DeliverPolicy.isMainWatch(node.displayName)) main = true
+                if (WearReceiver.isMainWatch(ctx, node.displayName, node.id, remember = false)) main = true
             }.onFailure { Log.w(TAG, "say 送不到 ${node.displayName}", it) }
         }
         return Sent(sent, main)

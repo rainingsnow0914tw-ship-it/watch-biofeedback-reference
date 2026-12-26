@@ -3,7 +3,7 @@ package com.example.watchbridge.phone
 import com.example.watchbridge.phone.PhoneSpotPolicy.Reading
 import com.example.watchbridge.phone.PhoneSpotPolicy.Spot
 
-/** Standalone offline test (11-08 code26)：手機在哪。跑法同 RemoteCommandPolicyTest。 */
+/** 離線測試（自帶 main，不用 JUnit）：手機在哪。 */
 object PhoneSpotPolicyTest {
     @JvmStatic
     fun main(args: Array<String>) {

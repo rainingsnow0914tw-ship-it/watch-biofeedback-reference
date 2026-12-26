@@ -131,7 +131,7 @@ def post_chore():
 @app.get("/chores/inbox")
 def inbox():
     """手機來看信箱。帶 ?wait=25＝長輪詢：沒東西就先等著，一有新家務馬上回（不用等下一個 30 秒）。
-    2026-12-09 路人實測：每 30 秒問一次，手機平均晚 44 秒才跳。"""
+    為什麼：以前是手機每 30 秒問一次，試裝時實測平均晚 44 秒才跳。"""
     _auth("worker")
     _seen["worker"] = time.time()
     items = _wait_since("chores")
@@ -173,7 +173,7 @@ def answers():
 @app.post("/chores/drop")
 def drop():
     """別人投一件進來：{text, at?, until?, kind?, from?}。只進「待收」，派工的電腦下一圈收下才排時間、才叫人。
-    at／until 的寫法跟 chores.py add 一樣（'15:00'、'2027-02-05'、'+30'），用派工電腦的時區。"""
+    at／until 的寫法跟 chores.py add 一樣（'15:00'、'2027-06-30'、'+30'），用派工電腦的時區。"""
     _auth("drop")
     d = _body()
     text = _short(d.get("text"), 200)
@@ -277,17 +277,18 @@ def talk_answers():
 
 # ─────────────── 本機跑 ───────────────
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")   # Windows 中文主控台（cp950）印 emoji 會炸
-    except Exception:
-        pass
+    for out in (sys.stdout, sys.stderr):
+        try:
+            out.reconfigure(encoding="utf-8")      # Windows 中文主控台（cp950）印 emoji 會炸；錯誤訊息被別的程式接走時會變亂碼
+        except Exception:
+            pass
     p = argparse.ArgumentParser(description="🧺 家務信箱（本機版）")
     p.add_argument("--config", help="dispatcher/config.json（chores.py init 產生的），從裡面讀兩把鑰匙")
     p.add_argument("--host", default="0.0.0.0", help="0.0.0.0＝同一個 Wi-Fi 的手機連得到")
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")))
     o = p.parse_args(argv)
     if o.config:
-        c = json.loads(open(o.config, encoding="utf-8").read())
+        c = json.loads(open(o.config, encoding="utf-8-sig").read())      # -sig：跟 chores.py 一樣，編輯器多塞的 BOM 也讀得懂
         TOKENS["boss"] = TOKENS["boss"] or c.get("boss_token", "")
         TOKENS["worker"] = TOKENS["worker"] or c.get("worker_token", "")
         TOKENS["drop"] = TOKENS["drop"] or c.get("drop_token", "")

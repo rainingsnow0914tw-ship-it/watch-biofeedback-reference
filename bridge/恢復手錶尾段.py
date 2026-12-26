@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Default mode only lists byte gaps. --apply copies missing tail bytes over ADB,
+"""Audit and locally restore closed-day tails that are still on the watch.
+
+    python 恢復手錶尾段.py --serial <watch>            # list the gaps
+    python 恢復手錶尾段.py --serial <watch> --apply    # restore them
+
+Default mode only lists byte gaps. --apply copies missing tail bytes over ADB,
 checks the SHA-256 of the complete candidate against the watch, saves the old
 PC file under 生理資料/備份, and atomically replaces only the matching PC file.
 No raw content is printed, uploaded, deleted, or written to the phone/watch."""
@@ -9,23 +14,26 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
 
+import atomic_swap
+import 裝置
+import utf8_output
+
 HERE = Path(__file__).resolve().parent
 DATA = HERE.parent / "生理資料"
 PC = DATA / "手錶橋接"
-BACKUP = DATA / "備份" / "20261002-watch-tail-recovery"
-ADB = Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / "adb.exe"
+BACKUP = DATA / "備份" / f"{datetime.now():%Y%m%d}-watch-tail-recovery"
+ADB = 裝置.ADB
 FILE_RE = re.compile(r"\s(\d+)\s+\d{4}-\d\d-\d\d\s+\d\d:\d\d\s+(\d{4}-\d\d-\d\d)\.jsonl$")
 
 
 def adb(serial: str, *args: str, timeout: int = 45) -> bytes:
     result = subprocess.run(
-        [str(ADB), "-s", serial, "exec-out", "run-as", "com.example.watchbridge", *args],
+        [ADB, "-s", serial, "exec-out", "run-as", "com.example.watchbridge", *args],
         capture_output=True, timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -83,12 +91,10 @@ def restore(serial: str, day: str, watch_size: int) -> str:
     else:
         with backup.open("xb") as fh:
             fh.write(old)
-    temporary = target.with_name(target.name + ".recovering-20261002")
-    if temporary.exists():
-        return "temporary_file_exists"
-    with temporary.open("xb") as fh:
-        fh.write(candidate)
-    os.replace(temporary, target)
+    # Written next to the file, then swapped in, with a few tries: on Windows the
+    # swap is refused while anything else has the file open. This used to leave
+    # its own temporary file behind and then refuse every later run because of it.
+    atomic_swap.write_bytes(target, candidate)
     entry = {"t": datetime.now().astimezone().isoformat(), "day": day,
              "before_bytes": len(old), "after_bytes": len(candidate),
              "added_bytes": gap, "sha256": remote_hash, "status": "restored"}
@@ -162,4 +168,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     main()

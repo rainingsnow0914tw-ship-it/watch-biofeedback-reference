@@ -1,0 +1,28 @@
+# 電腦端（bridge/）用得到的套件。Python 3.11 以上。
+#
+# 先看這一句：收資料、做摘要、判斷，只用 Python 自己帶的。下面一個都不裝，這三件事也照樣跑。
+# 每一個都是「要用到那個功能才需要」。全部裝：python -m pip install -r requirements.txt；只要一個就單獨裝那一個。
+# 沒裝的話，用到它的那一支會停下來說要裝什麼，別支不受影響。
+# 版本寫的是最低要哪一版，括號裡是我們自己在用的。
+
+# 回話的腦，走 API 的那一種（watch_brain.py 的 ApiBrain）。
+# 沒裝：每一句都會回 None，日誌寫著少了哪一個。走命令列工具的 Brain 不需要這兩個。
+anthropic>=1.13          # （1.13.0）
+keyring>=24              # （25.7.0）金鑰存進作業系統的保險箱，不寫在檔案裡
+
+# 電腦推訊息到手機的瀏覽器（notify_bridge.py、care.py）。沒裝：這兩支開不起來。
+websockets>=14           # （15.0.1）13 以前的寫法不一樣
+
+# 電腦直接連藍牙裝置（ble_probe.py、heartrate.py）。沒裝：這兩支開不起來。
+bleak>=0.22              # （3.0.2）
+
+# 教手錶認動作的實驗（動作學習.py）。沒裝 numpy：整支開不起來；沒裝 scikit-learn：只有 train 不能用。
+numpy>=1.26              # （2.5.2）
+scikit-learn>=1.3        # （1.9.1）程式裡的名字是 sklearn
+
+# 錄音轉成文字（語音筆記撈回來.py）。沒裝：錄音照樣收下來，只是先不轉，裝好之後會補轉。
+# 第一次跑會從 Hugging Face 下載語音模型（mobiuslabsgmbh/faster-whisper-large-v3-turbo，那一頁寫 1.62 GB），之後不用再連網。
+# 它很大，最好有顯示卡，也可以裝在另一個 Python 裡（用環境變數 WHISPER_PYTHON 說在哪），所以不跟著一起裝。要的話把下一行最前面的 # 拿掉。
+# faster-whisper>=1.0    # （1.2.1）
+
+# chores-helper/ 是獨立的小工具，它要的寫在 chores-helper/server/requirements.txt（flask）。

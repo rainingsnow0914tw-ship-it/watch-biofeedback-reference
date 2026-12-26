@@ -1,4 +1,7 @@
 {
-  "host": "127.0.0.1",
-  "port": 8787
+  "_說明": "HC Webhook（手機 8787 埠，三星健康的資料）用的設定。複製成 生理資料/puller_config.json 再填；那個資料夾不會進版本庫。",
+  "_host": "手機的位址。空著就好，hc_puller.py 找到手機會自己填。",
+  "_token": "HC Webhook 裡打開 Require auth token 之後看到的那一串。沒打開就空著。",
+  "host": "",
+  "token": ""
 }

@@ -2,37 +2,57 @@
 # -*- coding: utf-8 -*-
 r"""hrv.py —— 從**真正相鄰**的心跳間隔算 HRV。
 
+## 舊版錯在哪裡（記在這裡，免得又寫回去）
 
-舊版的 API 是 `rmssd(ibis: list[int])` —— 收一串心跳間隔就算。
+**第一個錯：介面本身。** 舊版的 API 是 `rmssd(ibis: list[int])` —— 收一串心跳間隔就算。
 那個介面**本身就是 bug 的來源**，因為它讓呼叫端可以把
-而函式無從得知哪兩拍其實不相鄰。
+「來自幾百個封包、中間隔著幾秒空白」的間隔串成一個 list 丟進來，
+而函式無從得知哪兩拍其實不相鄰。用真實資料比過：
 
     偏差中位數 **+15.3%**　p95 **+50.6%**　最壞 **+440%**
 
+**第二個錯更隱蔽：用「刪除」處理雜訊。**
 刪掉一拍之後，它的前後兩拍在 list 裡變成相鄰 ——
+但它們中間隔著一下真實的心跳，那個「相鄰差」是憑空生出來的。
+改用內插補回去也不行：這種資料主要的問題是**掉封包**，不是零星雜訊，
 掉封包的情況下內插反而更糟 —— 所以正解是**切斷**，不是補。
 
+**第三個錯：以為三星給的是「每一拍一個狀態」，** 所以多接一個 `statuses` 參數。
 實際上 JSONL 裡**一個封包只有一個純量 status**。
 zip 一個純量會截斷成一拍，或直接 TypeError ——
 **那道濾網從來沒有真的在跑過。**
 
+## 所以這一版改成：只吃「成對」的心跳
 
-    rmssd_from_pairs([(651, 689), (689, 652), ...])
+    rmssd_from_pairs([(800, 812), (812, 797), ...])      # 數字是編的
 
 配對由 ibi_windows.py 產生，它保證每一對都是
 **時間上真的相鄰、而且兩邊都不是雜訊**。
+把「怎麼切」和「怎麼算」分開，錯誤就沒有地方躲。
 
-   同時段的基線比。不同長度的 RMSSD 不能互相比較"""
+⚠️ 這裡算出來的數字**不做任何醫療判斷**。
+   RMSSD 沒有通用的「正常值」，只能跟同一個人、同一支錶、同一個窗口長度、
+   同時段的基線比。不同長度的 RMSSD 不能互相比較
+   （Shaffer & Ginsberg 2017 也提醒：24 小時、5 分鐘和更短的窗口，數值不能互換）。
+
+用法：
+    python hrv.py                  # 今天
+    python hrv.py <某天的檔.jsonl>"""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
+import utf8_output
+
 MIN_PAIRS = 30
-"""⚠️ 注意這是**對數**不是拍數，而且真正的門檻是**時間長度**（見 ibi_windows.py
+"""少於這個對數就回「資料不足」。
+
+⚠️ 注意這是**對數**不是拍數，而且真正的門檻是**時間長度**（見 ibi_windows.py
    的 WINDOW_S=300）。這裡只是最後一道保險。
-   30 拍其實只有 17~30 秒，而且心率越高窗口越短：
+   舊版拿「30 拍」當「一分鐘」用，但每分鐘 60～100 下的時候（一般成人靜止時的範圍，不是量到的），
+   30 拍其實只有 18~30 秒，而且心率越高窗口越短：
    **恰好在最需要長窗口的時候變得最短**，方向完全相反。"""
 
 
@@ -42,9 +62,9 @@ class HrvResult:
     pairs_used: int
     window_s: float
     artifact_pct: float
-    confidence: float = 1.0
+    confidence: float = 1.0      # 靜止比例 × 保留比例（見 ibi_windows 檔頭）
     trusted: bool = True         # 低可信＝在動或雜訊多，錶腦不准拿來下判斷
-    unit_k: float = 1.0
+    unit_k: float = 1.0          # IBI 的單位比值：新錶約 1.31，原因未明（見 ibi_windows 檔頭）
 
     @property
     def 說法(self) -> str:
@@ -106,6 +126,8 @@ def rmssd(ibis, statuses=None):
 
 
 if __name__ == "__main__":
+    utf8_output.on()
+    import datetime as dt
     import sys
     from pathlib import Path
     from statistics import median
@@ -113,14 +135,15 @@ if __name__ == "__main__":
     from ibi_windows import windows_from_file
 
     p = Path(sys.argv[1]) if len(sys.argv) > 1 else \
-        Path(__file__).resolve().parent.parent / "生理資料" / "藍牙路徑" / "2026-08-15.jsonl"
+        Path(__file__).resolve().parent.parent / "生理資料" / "手錶橋接" / f"{dt.date.today():%Y-%m-%d}.jsonl"
+    if not p.exists():
+        sys.exit(f"沒有這個檔：{p}\n（今天的資料還沒收進來，或指定別的檔：python hrv.py <檔案>）")
 
     ws = windows_from_file(p)
     rs = [(w, analyse(w)) for w in ws]
     rs = [(w, r) for w, r in rs if r]
     print(f"{p.name}：{len(ws)} 個窗口，{len(rs)} 個算得出來\n")
 
-    import datetime as dt
     for w, r in rs:
         t = dt.datetime.fromtimestamp(w.start_ms / 1000)
         print(f"  {t:%H:%M}  {r.rmssd_ms:6.1f} ms   {r.pairs_used:4} 對   雜訊 {r.artifact_pct:.2f}%")

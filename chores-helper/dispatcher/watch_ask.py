@@ -159,25 +159,26 @@ def on_stop(d: dict) -> None:
 def handle(d: dict) -> dict | None:
     """主流程。回要印到 stdout 的 JSON（None＝什麼都不回，照平常）。"""
     ev = d.get("hook_event_name") or ""
-    if not away():
-        return None
     try:
+        if not away():
+            return None
         if ev == "PermissionRequest":
             return on_permission(d)
         if ev == "PreToolUse" and d.get("tool_name") == "AskUserQuestion":
             return on_question(d, event="PreToolUse")
         if ev == "Stop":
             on_stop(d)
-    except Exception as e:     # 信箱連不上之類：不擋路，照平常
+    except Exception as e:     # 信箱連不上、設定檔讀不到之類：不擋路，照平常
         C.log(kind="watch_ask_錯誤", ev=ev, err=str(e)[:200])
     return None
 
 
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
+    for pipe in (sys.stdin, sys.stdout):     # Claude Code 送進來、收回去都是 UTF-8。中文 Windows 預設用 cp950 讀，指令說明有中文就整個讀壞，錶上不會跳
+        try:
+            pipe.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
     p = argparse.ArgumentParser(description="⌚ Claude Code 問你的事丟到錶上（hook）")
     p.add_argument("--selftest", action="store_true", help="假裝 Claude 要執行 echo hi，丟到錶上問你")
     o = p.parse_args(argv)

@@ -15,7 +15,16 @@ import android.util.Log
 import org.json.JSONObject
 import kotlin.math.sqrt
 
-
+/**
+ * 📱 手機在哪（口袋、桌上、手上…）—— 感測器那半；判斷規則在 PhoneSpotPolicy（純函式、有離線測試）。
+ *
+ * ⚠ 省電設計：**不常開任何感測器**。只在「有事發生」時看一眼：亮屏、關屏後 8 秒（剛收進口袋）、解鎖、
+ *   活動辨識轉換、通話開始／結束、看門狗每 15 分鐘。每次開 光感＋距離＋加速度 2.5 秒，判完立刻關。
+ *   距離感測器常開會一直點紅外線，所以絕不常開。
+ * 撿起手勢：系統有開放 "android.sensor.pick_up_gesture"（one-shot、感測器晶片自己判）就掛上，沒有就安靜跳過。
+ *
+ * 紀錄：kind=spot，狀態有變、或亮屏那一刻才寫一行 —— 亮屏要分得出「被通知點亮」跟「被拿起來」。
+ */
 object PhoneSpot {
     private const val TAG = "WatchBridgePhone"
     private const val SAMPLE_MS = 2_500L

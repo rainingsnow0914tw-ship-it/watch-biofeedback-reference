@@ -44,6 +44,18 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     client.load_config()
 
+    def test_config_unreadable_for_a_moment_does_not_lose_the_message(self):
+        """第二句話要送的那一刻，防毒剛好開著設定檔：照剛剛讀到的送。"""
+        first = client.load_config()
+        with patch.object(pathlib.Path, "read_text", side_effect=PermissionError(13, "別的程式正開著")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(client.load_config(), first)
+
+    def test_no_config_yet_says_where_to_put_it(self):
+        self.config.unlink()
+        with self.assertRaisesRegex(RuntimeError, "watch_puller_config.example.json"):
+            client.load_config()
+
     def test_missing_or_invalid_config(self):
         for value in [{}, [], {"ip": 1, "token": "t"}, {"ip": "192.0.2.123", "token": "t\nx"}]:
             self.write_config(value)
@@ -114,6 +126,32 @@ class ClientTests(unittest.TestCase):
             client.send("/ring", {"seconds": 5})
         self.assertTrue(any(isinstance(h, client.NoRedirect) for h in seen))
         self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in seen))
+
+class ConfigExampleTest(unittest.TestCase):
+    """範例照抄就要能用：每一格程式真的會讀，要填的一格都沒少。"""
+    HERE = pathlib.Path(__file__).resolve().parent
+    EXAMPLES = [("puller_config.example.json", {"host", "token"}, ["hc_puller.py", "手機在哪.py"]),
+                ("watch_puller_config.example.json", {"ip", "token", "serial"}, ["watch_puller.py", "call_phone.py", "手機在哪.py"])]
+
+    def example(self, name):
+        return json.loads((self.HERE.parent / "config" / name).read_text(encoding="utf-8"))
+
+    def test_examples_have_exactly_the_keys_the_programs_read(self):
+        for name, needed, programs in self.EXAMPLES:
+            with self.subTest(name):
+                keys = {k for k in self.example(name) if not k.startswith("_")}
+                self.assertEqual(keys, needed)
+                code = "".join((self.HERE / p).read_text(encoding="utf-8") for p in programs)
+                for k in keys:
+                    self.assertIn(f'.get("{k}")', code, f"{name} 的 {k} 沒有人讀")
+
+    def test_filled_in_example_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = pathlib.Path(d) / "puller_config.json"
+            config.write_text(json.dumps({**self.example("watch_puller_config.example.json"), "ip": "192.0.2.7", "token": "t"}), encoding="utf-8")
+            with patch.object(client, "CONFIG", config):
+                self.assertEqual(client.load_config(), ("http://192.0.2.7:8788", "t"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

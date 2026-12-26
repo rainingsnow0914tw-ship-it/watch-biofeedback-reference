@@ -1,0 +1,11 @@
+# 換行。這幾種檔寫錯換行就整支跑不動，錯誤訊息還看不出原因，所以固定下來，不看每台電腦的 git 設定。
+
+# 給 sh 和 bash 讀的一定要 LF：多一個看不見的 CR，Linux、Mac 會說找不到指令。
+*.sh        text eol=lf
+gradlew     text eol=lf
+Procfile    text eol=lf
+
+# 反過來，給 cmd.exe、wscript 和 Windows PowerShell 讀的用 CRLF。
+*.bat       text eol=crlf
+*.vbs       text eol=crlf
+*.ps1       text eol=crlf

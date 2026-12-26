@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""然後你就可以看看我的心率 —— 你說你騙我？
+r"""verify_claim.py —— 求證層：拿身體資料去對一句話（運動了、睡過了、在休息）。
 
+為什麼要有這支：
+    AI 聽到一句「今天有運動」，不是照單全收，就是憑感覺猜，兩種都沒有根據。
+    手上既然有心率、步數和睡眠紀錄，就先去查，查完把證據一起講出來，
+    讓人自己判斷它說得對不對。這是給 AI 當背景用的，不是拿來抓人說謊的。
 
 用法：
     python verify_claim.py 運動 --hours 3
@@ -9,7 +13,11 @@ r"""然後你就可以看看我的心率 —— 你說你騙我？
     python verify_claim.py 休息 --hours 2
 
 設計上的三個堅持：
-    ① **只回三種結論**：對得上／對不上／資料不足。"""
+    ① **只回四種結論**：對得上／對不上／說不準／資料不足。
+       「沒看到證據」和「證明沒有」是兩件事，混在一起就是在亂猜。
+    ② **一定附證據**：不只說對不上，還要說這段時間心率最高多少、平常這個時段在哪個範圍。
+    ③ **先看有沒有在量**：錶脫下來充電、app 被系統關掉、Wi-Fi 斷線，
+       在資料上都長得跟「沒動」一模一樣。"""
 
 from __future__ import annotations
 
@@ -17,7 +25,9 @@ import argparse
 import sys
 from datetime import datetime, timedelta
 
-from hc_baseline import DATA_DIR, bucket_of, build, load_series
+import steps
+from hc_baseline import bucket_of, build, load_series
+import utf8_output
 
 
 def window(records: list[dict], hours: float) -> list[dict]:
@@ -28,7 +38,8 @@ def window(records: list[dict], hours: float) -> list[dict]:
 def coverage_ok(recs: list[dict], hours: float, need: float = 0.34) -> tuple[bool, str]:
     """這段時間到底有沒有在量。
 
-    need=0.34 的意思是：至少三分之一的小時有資料才敢下判斷。"""
+    need=0.34 的意思是：至少三分之一的小時有資料才敢下判斷。
+    寧可常常說不知道，也不要因為錶在充電，就說人家沒有運動。"""
     if not recs:
         return False, "這段時間完全沒有量到資料"
     hrs = {r["_dt"].replace(minute=0, second=0, microsecond=0) for r in recs}
@@ -41,7 +52,7 @@ def coverage_ok(recs: list[dict], hours: float, need: float = 0.34) -> tuple[boo
 
 def baseline_band(baseline: dict, dtype: str, dt: datetime) -> dict | None:
     info = baseline.get("types", {}).get(dtype)
-
+    # 還在累積、或品質沒驗過的基線，不能當成「平常」拿來反駁本人的說法
     if not info or info.get("status") != "mature":
         return None
     b = info.get("buckets", {}).get(str(bucket_of(dt)))
@@ -50,9 +61,18 @@ def baseline_band(baseline: dict, dtype: str, dt: datetime) -> dict | None:
     return info.get("overall")
 
 
+def steps_line(hours: float) -> str:
+    """附在證據裡的步數。只當參考，不拿來下結論：錶沒戴的時候也不會有步數。"""
+    now = datetime.now()
+    n = steps.between(now - timedelta(hours=hours), now)
+    return "步數沒有資料" if n is None else f"步數 {n}"
+
+
 # ── 各種說法怎麼查 ─────────────────────────────────────────────────
 def check_exercise(hours: float, baseline: dict) -> dict:
-    """ """
+    """「運動了」：看心率有沒有高過**這個人自己在這個時段的平常**（p90）。
+
+    只看心率高不高不準：每個人的平常不一樣，同一個人早上和半夜也不一樣。"""
     hr = window(load_series("heart_rate"), hours)
     ok, cov = coverage_ok(hr, hours)
     if not ok:
@@ -67,29 +87,29 @@ def check_exercise(hours: float, baseline: dict) -> dict:
     ex = window(load_series("exercise"), hours) + \
          window(load_series("exercise_session"), hours)
 
-    steps = window(load_series("steps"), hours)
-    step_sum = sum(r.get("count", 0) for r in steps if isinstance(r.get("count"), (int, float)))
-
     if ex:
         return {"verdict": "對得上", "reason": f"有 {len(ex)} 筆運動紀錄",
                 "evidence": f"心率最高 {peak}，覆蓋 {cov}"}
 
     if peak > band["p90"]:
         return {"verdict": "對得上",
-                "reason": f"心率最高衝到 {peak}，超過妳那個時段的 p90（{band['p90']}）",
-                "evidence": f"覆蓋 {cov}；步數 {step_sum}"}
+                "reason": f"心率最高衝到 {peak}，超過你那個時段的 p90（{band['p90']}）",
+                "evidence": f"覆蓋 {cov}；{steps_line(hours)}"}
 
     return {"verdict": "對不上",
             "reason": (f"這 {hours:g} 小時心率最高只有 {peak}，"
-                       f"而妳那個時段平常就在 {band['p10']}~{band['p90']} 之間"),
-            "evidence": f"覆蓋 {cov}；步數 {step_sum}",
-            "說法": (f"妳說有運動，可是這段時間心率最高才 {peak}，"
-                     f"跟妳平常坐著的時候（中位 {band['p50']}）差不多。"
+                       f"而你那個時段平常就在 {band['p10']}~{band['p90']} 之間"),
+            "evidence": f"覆蓋 {cov}；{steps_line(hours)}",
+            "說法": (f"你說有運動，可是這段時間心率最高才 {peak}，"
+                     f"還在你平常的範圍裡（中位 {band['p50']}）。"
                      f"是不是強度比較低，還是手錶沒戴？")}
 
 
 def check_sleep(hours: float, baseline: dict) -> dict:
-    """先看有沒有睡眠紀錄 —— 那是最硬的證據。"""
+    """「睡過了」：先看有沒有睡眠紀錄 —— 那是最硬的證據。
+
+    沒有紀錄時，心率只當第二意見：心率高也不能否定他睡過，
+    沒戴錶、還沒同步、系統漏判，都會沒有紀錄。"""
     now = datetime.now().astimezone()
     cutoff = now - timedelta(hours=hours)
     sleeps = [r for r in load_series("sleep") if r["_dt"] >= cutoff] + \
@@ -111,7 +131,7 @@ def check_sleep(hours: float, baseline: dict) -> dict:
     if lowest <= band["p10"]:
         return {"verdict": "說不準",
                 "reason": (f"沒有睡眠紀錄，但心率最低到 {lowest}，"
-                           f"落在妳的低段（p10={band['p10']}）—— 可能只是躺著休息"),
+                           f"落在你的低段（p10={band['p10']}）—— 可能只是躺著休息"),
                 "evidence": f"覆蓋 {cov}"}
 
     return {"verdict": "說不準",
@@ -120,11 +140,11 @@ def check_sleep(hours: float, baseline: dict) -> dict:
                        "這仍不能否定睡眠，可能沒戴、沒同步或系統漏判"),
             "evidence": f"覆蓋 {cov}",
             "說法": ("我沒有找到可確認的睡眠段；可能是手錶沒戴、資料沒同步或三星沒判到。"
-                     "先保留妳記得的睡眠，不拿空白反駁妳。")}
+                     "先以你記得的為準，不拿空白反駁你。")}
 
 
 def check_rest(hours: float, baseline: dict) -> dict:
-    """ """
+    """「在休息」：看這段時間的平均心率，有沒有落在自己這個時段平常的中位數以下。"""
     hr = window(load_series("heart_rate"), hours)
     ok, cov = coverage_ok(hr, hours)
     if not ok:
@@ -136,12 +156,12 @@ def check_rest(hours: float, baseline: dict) -> dict:
     avg = sum(vals) / len(vals)
     if avg <= band["p50"]:
         return {"verdict": "對得上",
-                "reason": f"平均心率 {avg:.0f}，低於妳那個時段的中位（{band['p50']}）",
+                "reason": f"平均心率 {avg:.0f}，低於你那個時段的中位（{band['p50']}）",
                 "evidence": f"覆蓋 {cov}"}
     return {"verdict": "對不上",
-            "reason": (f"平均心率 {avg:.0f}，高於妳那個時段的中位（{band['p50']}）"),
+            "reason": (f"平均心率 {avg:.0f}，高於你那個時段的中位（{band['p50']}）"),
             "evidence": f"覆蓋 {cov}",
-            "說法": f"妳說在休息，但這段時間平均心率 {avg:.0f}，比妳平常這時候還高一點。"}
+            "說法": f"你說在休息，但這段時間平均心率 {avg:.0f}，比你平常這時候還高一點。"}
 
 
 CHECKS = {
@@ -152,7 +172,7 @@ CHECKS = {
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="拿身體資料對照她說的話")
+    ap = argparse.ArgumentParser(description="拿身體資料對照一句話")
     ap.add_argument("claim", help="運動 / 睡覺 / 休息")
     ap.add_argument("--hours", type=float, default=3.0, help="往回看幾小時")
     args = ap.parse_args()
@@ -172,9 +192,10 @@ def main() -> None:
     if result.get("evidence"):
         print(f"  資料：{result['evidence']}")
     if result.get("說法"):
-        print(f"\n  可以這樣跟她說：\n    「{result['說法']}」")
+        print(f"\n  可以這樣說：\n    「{result['說法']}」")
     print()
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     main()

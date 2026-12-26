@@ -14,7 +14,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-
+/**
+ * 💬 阿寶說過的話。
+ *
+ * 為什麼需要：卡片收掉就沒了，通知列又只適合看最新的幾則，沒有地方可以往回翻。
+ * SayService 每收到一張卡就記一行（留最近 50 張），這頁列出來；點哪一張就重開那張卡，「對／不是」的按鍵也都回來。
+ * 入口：「記一筆」那頁、App 清單、還有點通知。
+ */
 class HistoryActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {

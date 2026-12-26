@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.chores"
         minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-watch-abao"
+        versionCode = 4
+        versionName = "0.3.1"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {

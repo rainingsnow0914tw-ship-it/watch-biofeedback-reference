@@ -7,7 +7,17 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.util.Log
 
-
+/**
+ * 環境：環境光 ＋ 氣壓，每分鐘一行。兩顆都是手錶本來就開著的感測器，這裡只是多一個聽眾。
+ *
+ * ⚠ **一定要帶 maxReportLatencyUs 用批次交付**：不帶的話人一靜 CPU 就睡，事件被節流，
+ *   最需要資料的安靜時段反而收不到（MotionSampler 踩過的坑）。帶了之後感測器晶片自己攢一分鐘才叫醒 CPU，還更省電。
+ *   裝完要看 hpa_n 有沒有接近 60（1 Hz × 60 秒）——「應該會」不算數。
+ *
+ * 氣壓：一層樓大約差 0.35～0.4 hPa，天氣一小時變不到 1 hPa，所以「幾分鐘內變 0.3 以上」＝上下樓，
+ *   「幾小時慢慢變」＝天氣。判斷交給電腦端，這裡只記中位／最小／最大。
+ * 光：on-change 感測器，亮度沒變就不會有事件。沒新事件就沿用上一筆（lux_n=0 是「沒變」，不是「沒量到」）。
+ */
 class EnvSampler(ctx: Context) : SensorEventListener {
 
     data class Window(

@@ -71,7 +71,7 @@ object RemoteCommandPolicyTest {
             }
         }
 
-        case("watch_diag whitelist (11-05)") {
+        case("watch_diag whitelist") {
             check(RemoteCommandPolicy.route("GET", "/watch_diag?cmd=status") == RemoteCommandPolicy.Route.WATCH_DIAG)
             check(RemoteCommandPolicy.diagCommand("GET", "/watch_diag") == "status")
             check(RemoteCommandPolicy.diagCommand("GET", "/watch_diag?cmd=log") == "log")
@@ -80,7 +80,7 @@ object RemoteCommandPolicyTest {
             check(RemoteCommandPolicy.diagCommand("POST", "/watch_diag?cmd=install") == null)
             check(RemoteCommandPolicy.diagCommand("POST", "/watch_diag?cmd=status;rm") == null)
         }
-        case("say wake forces JSON so the watch sees it (11-06)") {
+        case("say wake forces JSON so the watch sees it") {
             check(RemoteCommandPolicy.sayNeedsJson(true, "", false, true))
             check(RemoteCommandPolicy.sayNeedsJson(true, "strong", false, true))
         }
@@ -91,7 +91,7 @@ object RemoteCommandPolicyTest {
             check(RemoteCommandPolicy.sayNeedsJson(true, "", true, false))
         }
 
-        case("send_now is POST-only (11-07)") {
+        case("send_now is POST-only") {
             check(RemoteCommandPolicy.diagCommand("POST", "/watch_diag?cmd=send_now") == "send_now")
             check(RemoteCommandPolicy.diagCommand("GET", "/watch_diag?cmd=send_now") == null)
         }

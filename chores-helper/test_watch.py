@@ -4,7 +4,7 @@
 ⌚ 錶上阿寶的電腦端測試：真的起一個信箱、真的走 HTTP；錶／手機那端用 WORKER 鑰匙模擬；claude -p 換成假的。
 跑法：python test_watch.py   →  最後一行「N 過、0 沒過」。（真的 claude -p 試一句：python dispatcher/watch_brain.py --ask "現在幾點"）
 """
-import datetime as dt, json, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import datetime as dt, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "server"), str(HERE / "dispatcher")]
@@ -76,15 +76,15 @@ check("長輪詢：電腦等著，他一講 2 秒內就收到", got.get("s", 99)
 
 CALLS = []
 WB.run_claude = lambda q, sysmsg: (CALLS.append((q, sysmsg)), "明天下午八成會下雨，出門帶傘。")[1]
-res = WB.handle(heard[0], now=dt.datetime(2026, 12, 9, 14, 0))
-check("腦：叫 claude 時帶了「最多兩句」的規矩和現在時間", CALLS and "最多兩句" in CALLS[-1][1] and "2026-12-09 14:00" in CALLS[-1][1])
+res = WB.handle(heard[0], now=dt.datetime(2026, 1, 5, 14, 0))
+check("腦：叫 claude 時帶了「最多兩句」的規矩和現在時間", CALLS and "最多兩句" in CALLS[-1][1] and "2026-01-05 14:00" in CALLS[-1][1])
 t = inbox_talk()
 check("回答進了手機收件匣：reply、會唸、對到他那句", t and t[-1]["kind"] == "reply" and t[-1]["text"] == "明天下午八成會下雨，出門帶傘。"
       and t[-1]["speak"] is True and t[-1]["to"] == str(heard[0]["id"]), t[-1:])
 
 # 太複雜 → 錶上一句、詳細留電腦
 WB.run_claude = lambda q, s: "這個要回電腦看，我把步驟記下來了。\n---詳細---\n1. 先跑測試\n2. 再改 main.py"
-res = WB.handle({"text": "幫我把專案的 bug 修好", "id": 5}, now=dt.datetime(2026, 12, 9, 14, 1))
+res = WB.handle({"text": "幫我把專案的 bug 修好", "id": 5}, now=dt.datetime(2026, 1, 5, 14, 1))
 check("太複雜：錶上只有一句", res["text"] == "這個要回電腦看，我把步驟記下來了。", res)
 check("太複雜：詳細寫進電腦 data/brain_log.md", "2. 再改 main.py" in (tmp / "brain_log.md").read_text(encoding="utf-8"))
 long = "第一句很長很長。" * 3 + "第四句。" * 40
@@ -92,9 +92,9 @@ s, d = WB.split_answer(long)
 check("回太長 → 切到兩句、註明完整的在電腦", s.endswith("（完整的在電腦上）") and len(s) < 140 and d, s)
 
 # 安靜時段只震不唸
-cfg["quiet"] = ["00:00", "09:00"]; C.CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
+cfg["quiet"] = ["23:00", "07:00"]; C.CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
 WB.run_claude = lambda q, s: "現在凌晨兩點。"
-WB.handle({"text": "現在幾點", "id": 6}, now=dt.datetime(2026, 12, 10, 2, 0))
+WB.handle({"text": "現在幾點", "id": 6}, now=dt.datetime(2026, 1, 6, 2, 0))
 check("安靜時段：回答照送，但不唸", inbox_talk()[-1]["speak"] is False)
 cfg["quiet"] = ["00:00", "00:00"]; C.CONFIG.write_text(json.dumps(cfg), encoding="utf-8")
 
@@ -159,6 +159,25 @@ check("Claude 做完 → 錶上一句（前兩句）", n["kind"] == "note" and n
 srv_down = server.TOKENS["boss"]; server.TOKENS["boss"] = "換掉了"
 check("信箱連不上（鑰匙不對）→ 不擋路，照平常", WA.handle(perm) is None)
 server.TOKENS["boss"] = srv_down
+good, C.PATIENCE_S = C.CONFIG.read_text(encoding="utf-8"), 0.2
+C.CONFIG.write_text(good[:len(good) // 2], encoding="utf-8")          # 設定檔寫到一半
+check("設定檔讀不到 → 不擋路，照平常（不會讓 Claude Code 看到一堆紅字）", WA.handle(perm) is None)
+C.CONFIG.write_text(good, encoding="utf-8")
+
+# ── 真的像 Claude Code 那樣叫它一次：另外開一個程序，JSON 從 stdin 進、從 stdout 出，兩頭都是 UTF-8 ──
+real = tmp / "real"; shutil.copytree(HERE / "dispatcher", real, ignore=shutil.ignore_patterns("data", "config.json*", "__pycache__"))
+(real / "config.json").write_text(json.dumps({**cfg, "ask_when_idle_min": 0}), encoding="utf-8")
+env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+seen, new = {i["ask_id"] for i in inbox_talk() if i["kind"] == "ask"}, []
+p = subprocess.Popen([sys.executable, str(real / "watch_ask.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+p.stdin.write(json.dumps(perm, ensure_ascii=False).encode("utf-8")); p.stdin.close()
+while p.poll() is None and not new:
+    new = [i for i in inbox_talk() if i["kind"] == "ask" and i["ask_id"] not in seen]; time.sleep(0.1)
+if new:
+    http("/talk/answer", W, {"ask_id": new[0]["ask_id"], "answer": "✅ 可以", "t_phone": 999})
+back = p.stdout.read().decode("utf-8", errors="replace"); p.wait(20)
+check("hook 真的跑一次：指令說明是中文 → 錶上看到的字沒有壞", bool(new) and new[0]["text"] == "Claude 想要執行：安裝套件，可以嗎？", (new, back))
+check("…按了 ✅ → stdout 是 Claude Code 讀得懂的 allow", '"behavior": "allow"' in back, back)
 
 srv.shutdown()
 print(f"\n{ok} 過、{fail} 沒過")

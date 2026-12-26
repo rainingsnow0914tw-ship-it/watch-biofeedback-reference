@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""手機資料接回來 —— 從手機的 Health Connect 拉資料，並在 token 換掉時自己接回去。
+r"""手機資料接回來 —— 從手機拉三星判的睡眠（和 Health Connect 的其他資料），接不上時講清楚怎麼修。
 
+為什麼要有這支：
+    有一次手機那條管路從某一刻起一直回 401，
+    連續三天一筆資料都沒進來，**而沒有任何地方紅燈**。
 
-連續三天一筆資料都沒進來，**而沒有任何地方紅燈**。
-
-原因：手機上的 Health Connect Webhook app 更新到 1.9.14 時
-**重新產生了存取權杖**，設定檔裡那把舊的就作廢了。
+    第一個診斷是「手機上那支第三方 app 改版，重新產生了權杖」。**診斷錯了**，
+    真正的原因在我們自己這邊：兩把鑰匙放在同一個欄位，換一把就把另一把蓋掉（見下面 CFG）。
 
 為什麼三天沒人發現：
   · `每天對一下` 的第③步走的是**手錶那條管路**（我們自己的 app，8788），它一直好的
+  · 所以「資料落後 3 分鐘」是真的 —— 只是那句話講的不是這條管路
   · puller.log 有寫 401，但沒有人在看 log
 
 > 🔴 **教訓：一個系統有兩條管路，健康檢查只查了一條，就等於沒查。**
@@ -18,12 +20,14 @@ r"""手機資料接回來 —— 從手機的 Health Connect 拉資料，並在 
 ## Health Connect 有什麼手錶沒有的
 
 三星健康自己的**睡眠判讀**會同步到 Health Connect。
-（心率撐不到 3 分鐘低於當日 p25），所以在修好之前，
+這套系統自己從心率推的睡眠只是猜的，**「昨晚到底睡了沒」只有這條管路答得出來。**
 
 用法：
     python 手機資料接回來.py              # 拉最近 4 天並印睡眠摘要
     python 手機資料接回來.py --days 14
-    python 手機資料接回來.py --只檢查      # 只回報通不通，不存檔"""
+    python 手機資料接回來.py --只檢查      # 只回報通不通，不存檔
+
+離開碼：睡眠讀得到回 0，讀不到回 1（第三方那條通不通不影響）。"""
 
 from __future__ import annotations
 
@@ -34,6 +38,10 @@ import sys
 import urllib.error
 import urllib.request
 
+import atomic_swap
+import safe_settings
+import utf8_output
+
 BASE = pathlib.Path(__file__).resolve().parent.parent / "生理資料"
 CFG = BASE / "puller_config.json"          # 第三方 HC Webhook（8787）
 橋CFG = BASE / "手錶橋接" / "puller_config.json"   # 我們自己的 app（8788）
@@ -41,19 +49,16 @@ PORT = 8787
 橋PORT = 8788
 
 
+# ⚠ 兩把鑰匙**必須放在兩個檔案**：
 #   本來兩支程式共用 `生理資料/puller_config.json` 的同一個 `token` 欄位。
-
-
-#   **同一個坑，我三天內踩了兩次，方向相反。**
-
-
-def 設定() -> dict:
-    return json.loads(CFG.read_text(encoding="utf-8"))
+#   換手錶那條的鑰匙、寫進那個欄位，Health Connect 那把當場就被蓋掉；
+#   幾天後又反方向蓋回去一次，手錶那條立刻 401。
+#   **同一個坑，三天內踩了兩次，方向相反。**
 
 
 def 拉(days: int, timeout: int = 60) -> dict:
-    cfg = 設定()
-
+    token = safe_settings.read(CFG).get("token")
+    # Wi-Fi 打不通會自己改走 USB（有些 VPN 的防火牆會擋掉區網）
     from 手機在哪 import 找手機
     base, how = 找手機(PORT)
     if base is None:
@@ -62,14 +67,14 @@ def 拉(days: int, timeout: int = 60) -> dict:
         print(f"  （{how}）")
     url = f"{base}/?days={days}"
     req = urllib.request.Request(url)
-    req.add_header("Authorization", "Bearer " + cfg["token"])
+    if token:          # 那支 App 裡沒有打開「Require auth token」的話，本來就沒有鑰匙
+        req.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code == 401:
-            # ⚠ 明講怎麼修，不要只丟一個 401。
-
+            # ⚠ 明講怎麼修，不要只丟一個 401：錯誤訊息看不懂，就會一直放著沒人修。
             raise SystemExit(
                 "🔴 手機拒絕（401）—— app 的存取權杖換掉了。\n"
                 "   修法：手機開 Health Connect Webhook → 設置 → 本地 HTTP 服務器\n"
@@ -81,21 +86,21 @@ def 拉(days: int, timeout: int = 60) -> dict:
 
 
 def 我們自己讀(days: int) -> dict | None:
-    """走**我們自己的 app**（8788 的 /sleep）讀睡眠。
-
+    """走**我們自己的 app**（8788 的 /sleep）讀睡眠。優先走這條：
     中間少一個第三方 app，就少一種安靜壞掉的方式。"""
-    if not 橋CFG.exists():
+    try:
+        token = safe_settings.read(橋CFG).get("token")
+    except safe_settings.Unreadable as e:
+        print(f"  ⚠ {e}，這一次沒辦法問")
         return None
-    cfg = json.loads(橋CFG.read_text(encoding="utf-8"))
-    ip = cfg.get("ip") or cfg.get("host")
-    if not (ip and cfg.get("token")):
+    if not token:
         return None
     from 手機在哪 import 找手機
     base, _how = 找手機(橋PORT)
     if base is None:
         return None
     req = urllib.request.Request(f"{base}/sleep?days={days}")
-    req.add_header("Authorization", "Bearer " + cfg["token"])
+    req.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(req, timeout=40) as r:
             return json.loads(r.read().decode("utf-8"))
@@ -105,7 +110,7 @@ def 我們自己讀(days: int) -> dict | None:
 
 
 def 印睡眠(o: dict) -> None:
-    """把 /sleep 的結果印出來。"""
+    """把 /sleep 的結果印出來。⚠ `ok=false` 要照原樣講出來，**不可以印成「沒睡」**。"""
     if not o.get("ok"):
         print(f"  ⚠ 讀不到：{o.get('why')}")
         if o.get("fix"):
@@ -119,8 +124,8 @@ def 印睡眠(o: dict) -> None:
     for x in ss:
         a = int(x.get("asleep_seconds", 0))
         st = x.get("start", "")
-
-
+        # 跨夜歸給「入睡那天」；中午以前入睡的，算前一晚的補眠。
+        # 舊版手機 app 的時間尾巴會多黏一段 [時區名]，要先切掉。
         # 這裡留一道防線 —— 舊版 app 還沒更新的手機也要讀得動。
         d = datetime.datetime.fromisoformat(st.split("[")[0]) - datetime.timedelta(hours=12)
         by[d.strftime("%m-%d")] = by.get(d.strftime("%m-%d"), 0) + a
@@ -132,66 +137,15 @@ def 印睡眠(o: dict) -> None:
         print(f"    {k} 晚　{v//3600}h{v%3600//60:02d}m{警}")
 
 
-def 睡了嗎(d: dict) -> None:
-    """把三星自己的睡眠判讀印出來。
-
-    ⚠ 這是**三星判的**，不是我們判的。我們自己那套是壞的。
-    兩者將來要對照，但現在只有這一份可信。
-    """
-    段 = []
-    def 找(o):
-        if isinstance(o, dict):
-            for k, v in o.items():
-                if "sleep" in k.lower() and isinstance(v, list):
-                    段.extend(v)
-                else:
-                    找(v)
-        elif isinstance(o, list):
-            for x in o:
-                找(x)
-    找(d)
-
-    if not 段:
-        print("  ⚠ 這份資料裡**沒有睡眠記錄**。")
-        print("     可能是：三星健康沒判到睡眠／沒授權睡眠這一項／她那幾晚沒戴著睡。")
-        print("     ⚠ 三種原因長得一模一樣 —— 不要當成『她沒睡』。")
-        return
-
-    print(f"  三星判到 {len(段)} 段睡眠：\n")
-    by_night: dict[str, list] = {}
-    for s in 段:
-        st = str(s.get("startTime") or s.get("start") or s.get("startTimeIso") or "")
-        en = str(s.get("endTime") or s.get("end") or s.get("endTimeIso") or "")
-        if not st:
-            continue
-
-        by_night.setdefault(st[:10], []).append((st, en, s))
-
-    for night in sorted(by_night):
-        segs = sorted(by_night[night])
-        總分 = 0
-        for st, en, _ in segs:
-            try:
-                a = datetime.datetime.fromisoformat(st.replace("Z", "+00:00"))
-                b = datetime.datetime.fromisoformat(en.replace("Z", "+00:00"))
-                總分 += int((b - a).total_seconds() // 60)
-            except Exception:
-                pass
-        rng = f"{segs[0][0][11:16]} → {segs[-1][1][11:16]}"
-        print(f"    {night}　{總分//60}小時{總分%60:02d}分　{rng}　（{len(segs)} 段）")
-
-
 def main() -> None:
     """先問我們自己的 app，第三方只當加值。
 
+    以前的順序是反的：先打第三方（8787），打不到就整支結束。有一天第三方 app 沒在跑，
     **整個第③.6 步就掛了，連我們自己讀得到的睡眠都沒印出來**。
 
     第三方只多給心率／步數／血氧那幾種。
     **選配的東西不該有能力讓必要的東西停擺。**"""
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     days = 4
     if "--days" in sys.argv:
         days = int(sys.argv[sys.argv.index("--days") + 1])
@@ -199,13 +153,13 @@ def main() -> None:
     # ── 主力：我們自己的 app ────────────────────────────────
     print("═══ 三星判的睡眠（走我們自己的 app，8788 /sleep）═══")
     自己 = 我們自己讀(days)
+    通 = 自己 is not None and bool(自己.get("ok"))
+    只檢查 = "--只檢查" in sys.argv
     if 自己 is not None:
         印睡眠(自己)
-
-
-        if 自己.get("ok"):
-            (BASE / "睡眠.json").write_text(
-                json.dumps(自己, ensure_ascii=False), encoding="utf-8")
+        # 存一份給 今日報告.py 和 身體狀態.py，它們才不用拿心率去猜睡眠
+        if 通 and not 只檢查:
+            atomic_swap.write_text(BASE / "睡眠.json", json.dumps(自己, ensure_ascii=False))
     else:
         print("  🔴 我們自己那條也讀不到 —— 這條是主力，要查。")
 
@@ -213,15 +167,13 @@ def main() -> None:
     print(chr(10) + "═══ 第三方 HC Webhook（多給心率／步數／血氧）═══")
     try:
         d = 拉(days)
-    except SystemExit as e:
-        # ⚠ 照實說它沒跑到，但**不要讓它拖垮上面那段**。
-
-
-        #
-
-
-        print("  ○ 沒在跑（不影響任何事，睡眠是我們自己讀的）")
-        return
+    except (SystemExit, OSError, ValueError, KeyError) as e:
+        # ⚠ 照實說它沒跑到，但**不要讓它拖垮上面那段**，也不要用警告的口氣：
+        #   這條只是加值，沒在跑也不需要任何人去修。
+        #   不需要動手的東西也印成「⚠」，真的警告就沒有人看了。
+        print("  ○ 沒在跑（不影響任何事，睡眠是我們自己讀的）。原因：")
+        print("    " + (str(e) or type(e).__name__).replace("\n", "\n    "))
+        sys.exit(0 if 通 else 1)
     種類: dict[str, int] = {}
     def 數(o, path=""):
         if isinstance(o, dict):
@@ -233,9 +185,9 @@ def main() -> None:
     數(d)
     print(f"  ✅ 拿到 {len(種類)} 種：" + "、".join(f"{k} {n}" for k, n in
           sorted(種類.items(), key=lambda x: -x[1])[:6]))
-    if "--只檢查" not in sys.argv:
-        (BASE / "hc_snapshot.json").write_text(json.dumps(d, ensure_ascii=False),
-                                               encoding="utf-8")
+    if not 只檢查:
+        atomic_swap.write_text(BASE / "hc_snapshot.json", json.dumps(d, ensure_ascii=False))
+    sys.exit(0 if 通 else 1)      # 主力那條沒通就要回非零，不然 每天對一下.py 看不出來
 
 
 if __name__ == "__main__":

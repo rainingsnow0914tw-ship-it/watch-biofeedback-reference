@@ -6,13 +6,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import 今日報告 as report
+import hc_baseline
 import ibi_windows
 import verify_claim
 
 
 class MetricQualityTest(unittest.TestCase):
     def test_hrv_windows_are_scoped_to_observed_fragments(self):
-        start = datetime(2026, 9, 30, 10).timestamp() * 1000
+        start = datetime(2026, 1, 5, 10).timestamp() * 1000
         windows = [SimpleNamespace(start_ms=start, duration_s=300),
                    SimpleNamespace(start_ms=start + 3600_000, duration_s=300)]
         low = report.format_hrv_evidence(windows, {"quality": "insufficient"})
@@ -21,6 +22,13 @@ class MetricQualityTest(unittest.TestCase):
         self.assertIn("只代表這些片段", low)
         self.assertIn("不給全日 HRV", high)
         self.assertIn("資料不足", report.format_hrv_evidence([], {"quality": "sufficient"}))
+
+    def test_usual_bedtime_around_midnight_is_not_noon(self):
+        def at(*clocks):
+            return hc_baseline.mean_clock([datetime(2026, 1, 5, h, m) for h, m in clocks])
+        self.assertEqual(at((23, 30), (0, 30)), 0.0)
+        self.assertEqual(at((23, 0), (0, 0), (22, 0)), 23.0)
+        self.assertEqual(at((7, 0), (8, 0)), 7.5)
 
     def test_history_excludes_low_coverage_days(self):
         with tempfile.TemporaryDirectory() as dirname:
@@ -44,7 +52,7 @@ class MetricQualityTest(unittest.TestCase):
 
     def test_hrv_loader_rejects_off_wrist_even_with_valid_sensor_status(self):
         with tempfile.TemporaryDirectory() as dirname:
-            path = Path(dirname) / "2026-08-19.jsonl"
+            path = Path(dirname) / "2026-01-05.jsonl"
             base = {"type": "hr_ibi", "ibi": [800, 810], "sensor_t": 100000,
                     "status": 1}
             rows = [{**base, "on_body": body} for body in

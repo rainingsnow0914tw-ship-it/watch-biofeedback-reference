@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""離線：合成 hr_ibi 紀錄寫進暫存 jsonl，走 ibi_windows → hrv 正式那條路。"""
+"""新錶的 IBI 不是毫秒（約放大 1.31 倍，原因未明），而且只留 st=0 是錯的。
+離線：合成 hr_ibi 紀錄寫進暫存 jsonl，走 ibi_windows → hrv 正式那條路。數字全部是合成的。"""
 import json
 import math
 import random
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ibi_windows as iw
 from hrv import analyse
 
-K = 1.31
+K = 1.31          # Galaxy Watch Ultra 2 實測的單位比值
 T0 = 1_794_000_000_000
 
 
@@ -32,7 +33,7 @@ def rmssd(x):
 
 
 def ultra2_records(ms, still=1.0, st0_every=7, on_body="on"):
-    """ """
+    """把真實毫秒序列包成新錶的 15 秒一包：ibi_raw＝ms×K，ibi_st 多半是 -1，ibi（舊欄位）只放 st=0 的。"""
     recs, motion, t, i = [], [], T0, 0
     while i < len(ms):
         start, beats, st, segs, acc = t, [], [], [], 0.0
@@ -92,12 +93,12 @@ class UnitAndStatusTests(unittest.TestCase):
         loaded = iw._load(write(recs))
         raw_n = sum(len(r["ibi_raw"]) for r in recs if r.get("type") == "hr_ibi")
         self.assertEqual(sum(len(r["ibi"]) for r in loaded), raw_n, "要讀全部拍子，不是只讀 st=0")
-
+        # 對照：只用 st=0（每 7 拍才一拍）的話，相鄰差會大很多，就是檔頭說的「大到不合理」
         st0 = [b / K for r in recs if r.get("type") == "hr_ibi" for b in r["ibi"]]
         self.assertGreater(rmssd(st0), self.truth * 1.5)
 
     def test_records_with_empty_ibi_but_raw_are_kept(self):
-        """ """
+        """新錶多數封包的 ibi（只留 st=0）是空的；條件寫成「ibi 有東西才收」會整包丟掉。"""
         recs = ultra2_records(self.ms, st0_every=10**9)   # 幾乎沒有 st=0
         for r in recs:
             if r.get("type") == "hr_ibi":
@@ -120,7 +121,7 @@ class UnitAndStatusTests(unittest.TestCase):
         self.assertTrue(allw and all(w.confidence == 0.0 for w in allw))
 
     def test_old_format_unchanged(self):
-        """ """
+        """舊錶：ibi 就是毫秒、沒有 ibi_raw → 不換算單位，信任度只看保留比例。"""
         rows, t = [], T0
         for i in range(0, len(self.ms), 20):
             chunk = [round(x) for x in self.ms[i:i + 20]]
@@ -132,7 +133,7 @@ class UnitAndStatusTests(unittest.TestCase):
         for w in ws:
             self.assertFalse(w.raw)
             self.assertEqual(w.unit_k, 1.0)
-            self.assertTrue(w.trusted, "舊錶 still_ratio 到不了 0.9，不能用 新錶的門檻判它")
+            self.assertTrue(w.trusted, "舊錶 still_ratio 到不了 0.9，不能用新錶的門檻判它")
 
 
 if __name__ == "__main__":

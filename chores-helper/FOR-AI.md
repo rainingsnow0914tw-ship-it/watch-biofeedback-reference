@@ -1,6 +1,6 @@
 # 給 AI 看的：幫你的主人裝「chores-helper：家務派工」 ／ For the AI helping someone install this
 
-> 資料夾名稱是英文 `chores-helper`（2026-12-09 起；以前叫「司機先生專用」）。如果你放它的上層資料夾有中文或空白，Android Studio 失敗時把 `app` 搬到全英文路徑再開。
+> 資料夾 `chores-helper` 本身是英文。放它的上層資料夾如果有中文或空白，Android Studio 可能因為路徑編譯失敗，這時把 `app` 搬到全英文的路徑再開。
 
 > 你是某個人的 AI 助手，他說「幫我裝這個」。這份是寫給**你**的。先讀完，再讀 [`README.md`](README.md)，再開口。
 > You are someone's AI assistant. Read this, then README.md, then talk to them.
@@ -30,7 +30,7 @@
 
 | 可以（有工具就直接做） | 不可以（請他自己來） |
 |---|---|
-| 跑 `pip`、`chores.py`、`server/main.py`、`test_chores.py` | 輸入任何帳號密碼（Google、三星） |
+| 跑 `pip`、`chores.py`、`server/main.py`、`test_chores.py`、`test_two_windows.py` | 輸入任何帳號密碼（Google、三星） |
 | 用 `ipconfig` 找 IP、看錯誤訊息、改 `config.json` 的 `quiet`、`worker_name` | 在手機上按「允許 USB 偵錯」、允許通知、把電池設成不受限制 |
 | 會用 adb 的話：`adb install`、`adb shell am start … --es url … --es token …` 幫他把設定帶進手機 | 路線 B 綁信用卡、開 Google Cloud 計費 |
 | 幫他讀 Android Studio 的錯誤 | 把 `config.json` 或鑰匙貼到任何公開的地方 |
@@ -47,12 +47,23 @@
 1. 先對照 README 的「卡住了」表。
 2. 請他（或你自己）把卡住的地方記進 [`stuck-log.md`](stuck-log.md)：第幾步、畫面上寫什麼、你試了什麼、花了多久、最後怎麼過的。**作者最想知道的就是這張表。**
 3. 不要為了過關改掉 `server/main.py` 的鑰匙檢查。
+4. `chores.py` 寫「讀不到」「存不進去」：它停手是故意的，為了不把原本的任務洗掉。**不要用「刪掉 `tasks.json` 重來」或 `init --new-keys` 解決**，照 README「卡住了」那幾列做。
 
-## 6. 驗收
+## 6. 他開著 `run` 的時候，你要派事情
+
+- 直接在另一個視窗跑 `add`／`cancel`／`list` 就好，不用請他先停掉 `run`。兩邊會自己排隊，不會互相蓋掉。
+- **不要直接改 `dispatcher/data/tasks.json`**，也不要自己寫程式讀出來、改完再寫回去：那樣沒有排隊，會蓋掉 `run` 剛記的東西。真的要用程式改，走這一條（在 `dispatcher/` 裡）：
+  ```text
+  import chores
+  with chores.book() as d:      # 排隊、重讀最新的；縮排裡只改資料，不要上網、不要 print
+      ...                       # 離開縮排才存檔；中途出錯就什麼都不存
+  ```
+
+## 7. 驗收
 
 做事的人手機（或錶）上收到「🧺 喝水」→ 按 ✅ → 電腦 `chores.py tick` 印出 `📣 ✅ … 打勾了：喝水`。到這裡才算裝好。
 
-## 7. ⌚ 錶上阿寶（README「錶上阿寶」那一章）
+## 8. ⌚ 錶上阿寶（README「錶上阿寶」那一章）
 
 他想要的是：**按兩下錶的側鍵講一句 → 電腦上的 Claude（就是你這邊的 Claude Code，用他的登入）去查 → 錶震、跳卡片、唸回來**；你（Claude Code）要問他的事，他走開時也會跳到錶上。
 

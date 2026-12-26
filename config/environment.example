@@ -1,7 +1,19 @@
-ADB=adb
+# 環境變數的範例。程式不會自動讀這個檔，要自己設。全部都可以空著，用到那一項才填。
+# 哪一支會用到，見 docs/BUILD.md 的「環境變數」。
+
+# adb 在哪：完整路徑，或 PATH 裡的名字。空著就自己找
+ADB=
+# 手機的 adb 序號，adb devices 看得到
 PHONE_SERIAL=
-WATCH_NOTICE_HOOK=
-WHISPER_PYTHON=python
-WATCH_CORRECTIONS_FILE=corrections.local.json
-WATCH_ADB_SERVICE_MATCH=_adb-tls-connect
+# 手錶在 adb shell dumpsys bluetooth_manager 那一行的片段。例：XX:XX(Public
 WATCH_BLUETOOTH_MATCH=
+# Galaxy Wearable 那顆「連接」鈕在你手機上的座標。例：540 830
+WEARABLE_CONNECT_XY=
+# 要叫人的時候跑哪一支程式，會收到什麼見 bridge/notice.py
+WATCH_NOTICE_HOOK=
+# 換過手錶才填：新的那支是哪一天開始戴的。例：2026-01-05
+WATCH_SINCE=
+# 裝了 faster-whisper 的那個 Python。空著就用現在這個
+WHISPER_PYTHON=
+# 你自己的聽錯字對照表放在哪。空著就讀 生理資料/corrections.json
+WATCH_CORRECTIONS_FILE=

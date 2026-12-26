@@ -1,92 +1,89 @@
-"""為什麼這個要測："""
+"""關心模式測試 —— 挑句子的規則，和「手機一連上就自動收到訊息」。
 
+為什麼「一連上就收到」要測：
+    這是整條鏈裡使用者唯一會親眼看到的部分。
+    如果開了網頁卻什麼都沒發生，前面所有東西通不通都沒意義。
+
+挑句子是隨機的，所以測試固定亂數、每個時段都抽很多輪。以前只抽「現在這個時段」，
+同一份程式在半夜跑是綠的、白天跑是紅的，看起來像測試不穩，其實是真的會連著講兩次。
+
+需要 websockets。跑：python -X utf8 test_care.py"""
 import asyncio
+import contextlib
+import io
 import json
-import sys
-from datetime import datetime
+import random
+import unittest
 
 import websockets
 
-from care import CareGiver, period
+from care import LINES, CareGiver, greet_on_connect, period
 from notify_bridge import NotifyBridge
 
-FAILED = []
+HOURS = {"清晨": 6, "早上": 9, "中午": 12, "下午": 15, "傍晚": 18, "晚上": 21, "深夜": 2}
 
 
-def check(label, cond, detail=""):
-    if not cond:
-        FAILED.append(label)
-    print(f"  [{'OK  ' if cond else 'FAIL'}] {label}" + (f"  → {detail}" if detail else ""))
+class PickTest(unittest.TestCase):
+    def setUp(self):
+        state = random.getstate()
+        self.addCleanup(random.setstate, state)
+
+    def test_every_hour_has_a_period_with_lines(self):
+        for hour in range(24):
+            with self.subTest(hour=hour):
+                self.assertTrue(LINES[period(hour)])
+        self.assertEqual({period(h) for h in HOURS.values()}, set(LINES))
+
+    def test_midnight_is_still_late_night(self):
+        """深夜跨過午夜，兩頭都要算對。"""
+        self.assertEqual([period(h) for h in (22, 23, 0, 4, 5)], ["晚上", "深夜", "深夜", "深夜", "清晨"])
+
+    def test_never_the_same_line_twice_in_a_row(self):
+        for name, hour in HOURS.items():
+            bad = []
+            for seed in range(50):
+                random.seed(seed)
+                giver = CareGiver()
+                said = [giver.pick(hour)[1] for _ in range(20)]
+                if any(a == b for a, b in zip(said, said[1:])):
+                    bad.append(seed)
+            with self.subTest(period=name):
+                self.assertEqual(bad, [], "這幾個亂數種子會連著講同一句")
+
+    def test_goes_through_all_lines_before_starting_over(self):
+        for name, hour in HOURS.items():
+            random.seed(0)
+            giver = CareGiver()
+            with self.subTest(period=name):
+                self.assertEqual({giver.pick(hour)[1] for _ in LINES[name]}, set(LINES[name]))
+
+    def test_moving_into_the_next_period(self):
+        """時段換了，前一段講過的不影響這一段。"""
+        random.seed(0)
+        giver = CareGiver()
+        for hour in range(24):
+            name, line = giver.pick(hour)
+            self.assertIn(line, LINES[name])
 
 
-async def run():
-    print("=" * 62)
-    print("  關心模式測試")
-    print("=" * 62 + "\n")
-
-    now = datetime.now()
-    check("時段判斷", period(now.hour) in
-          ["清晨", "早上", "中午", "下午", "傍晚", "晚上", "深夜"],
-          f"{now:%H:%M} → {period(now.hour)}")
-
-    # 連抽 12 次，確認短時間內不會重複
-    giver = CareGiver()
-    picks = [giver.pick(now.hour)[1] for _ in range(12)]
-    worst = max(picks.count(p) for p in set(picks))
-    check("不會連續重複同一句", worst <= 3, f"最多重複 {worst} 次 / 12 抽")
-
-    # 全部時段都要有話可講，不能有空的
-    empty = [p for p in ["清晨", "早上", "中午", "下午", "傍晚", "晚上", "深夜"]
-             if not giver.pick({"清晨": 6, "早上": 9, "中午": 12, "下午": 15,
-                                "傍晚": 18, "晚上": 21, "深夜": 2}[p])[1]]
-    check("每個時段都有話", not empty, ", ".join(empty) or "七個時段都有")
-
-    # 核心：連上就自動收到
-    bridge = NotifyBridge(port=8801)
-    await bridge.start()
-
-    async def greet():
-        seen = 0
-        while True:
-            await asyncio.sleep(0.4)
-            if len(bridge.clients) > seen:
-                await asyncio.sleep(0.5)
-                _, line = giver.pick(datetime.now().hour)
-                await bridge.push(f"連上了。{line}", level="ok",
-                                  pattern=[150, 80, 150])
-            seen = len(bridge.clients)
-
-    asyncio.create_task(greet())
-
-    got = []
-    async with websockets.connect("ws://127.0.0.1:8801") as ws:
-        try:
-            raw = await asyncio.wait_for(ws.recv(), timeout=6)
-            got.append(json.loads(raw))
-        except asyncio.TimeoutError:
-            pass
-
-    check("手機一連上就收到訊息", len(got) == 1,
-          got[0]["text"] if got else "6 秒內沒收到")
-
-    if got:
-        check("訊息開頭正確", got[0]["text"].startswith("連上了。"))
-        check("帶了震動節奏", got[0]["pattern"] == [150, 80, 150],
-              str(got[0]["pattern"]))
-        print(f"\n  實際收到：{got[0]['text']}")
-
-    print("\n" + "=" * 62)
-    if FAILED:
-        print(f"  ✗ {len(FAILED)} 項失敗：{', '.join(FAILED)}")
-        return 1
-    print("  ✓ 全部通過")
-    print("=" * 62)
-    print("""
-  已驗證：時段判斷、不重複、連上即推播、震動節奏傳遞
-  未驗證：真實手機瀏覽器會不會震、會不會響 —— 只有拿手機開才知道
-""")
-    return 0
+class GreetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_phone_gets_a_line_as_soon_as_it_connects(self):
+        """跑的是真的那一段問候，只把「多久看一次」調短。"""
+        with contextlib.redirect_stdout(io.StringIO()):
+            bridge = NotifyBridge(port=0, host="127.0.0.1")      # 埠由系統挑，不跟這台電腦上的別的服務搶
+            await bridge.start()
+            greeting = asyncio.create_task(greet_on_connect(bridge, CareGiver(), check_every=0.05, settle=0.05))
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{bridge.port}") as ws:
+                    got = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+            finally:
+                greeting.cancel()
+                await bridge.stop()
+        head, line = got["text"].split("。", 1)
+        self.assertEqual(head, "連上了")
+        self.assertIn(line, [x for lines in LINES.values() for x in lines])
+        self.assertEqual(got["pattern"], [150, 80, 150])
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(run()))
+    unittest.main()

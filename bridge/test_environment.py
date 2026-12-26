@@ -10,7 +10,7 @@ import 環境 as environment
 
 class EnvironmentTests(unittest.TestCase):
     def setUp(self):
-        self.data = json.loads((Path(__file__).parent / "fixtures" / "環境-單元.json").read_text(encoding="utf-8"))
+        self.data = json.loads((Path(__file__).parent / "fixtures" / "environment-synthetic.json").read_text(encoding="utf-8"))
         self.start = dt.datetime(2026, 10, 21, 10)
 
     def rows(self, section, name):
@@ -67,12 +67,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual([event["direction"] for event in events], ["上", "下"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FloorChangesRegression(unittest.TestCase):
-    """ """
+    """兩個漏判過的情況：剛好等於門檻的浮點誤差、上去又馬上下來。"""
 
     def _rows(self, seq):
         import datetime as dt
@@ -91,9 +87,9 @@ class FloorChangesRegression(unittest.TestCase):
 
 
 class PressureTrendAndFloors(unittest.TestCase):
-    """ """
+    """氣壓看天氣：搭電梯、每天固定的起落都不能算成變天。氣壓全部是合成的。"""
 
-    T0 = dt.datetime(2026, 11, 7, 0, 0)
+    T0 = dt.datetime(2026, 1, 5, 0, 0)
 
     def _rows(self, fn, hours=30, step=1):
         import math
@@ -105,12 +101,12 @@ class PressureTrendAndFloors(unittest.TestCase):
         return 1.2 * math.cos(2 * math.pi * (m / 60 - 10) / 12)   # 每天兩次起落，10 點、22 點最高
 
     def test_elevator_jump_removed_from_series(self):
-        rows = self._rows(lambda m: 1015.0 if m < 60 else (1015.0 - 7.2 * min(1, (m - 60) / 3)), hours=2)
+        rows = self._rows(lambda m: 1015.0 if m < 60 else (1015.0 - 3.6 * min(1, (m - 60) / 3)), hours=2)
         s = environment.pressure_series(rows)
         self.assertLess(max(abs(c - 1015.0) for _, c in s), 0.4)
 
     def test_gap_jump_absorbed(self):
-        rows = [r for r in self._rows(lambda m: 1015.0 if m < 60 else 1008.0, hours=2) if not (60 <= (r["dt"] - self.T0).total_seconds() / 60 < 100)]
+        rows = [r for r in self._rows(lambda m: 1015.0 if m < 60 else 1011.5, hours=2) if not (60 <= (r["dt"] - self.T0).total_seconds() / 60 < 100)]
         s = environment.pressure_series(rows)
         self.assertLess(max(abs(c - 1015.0) for _, c in s), 0.4)
 
@@ -140,24 +136,28 @@ class PressureTrendAndFloors(unittest.TestCase):
 
     def test_floor_jump_not_counted_as_weather(self):
 
-        rows = self._rows(lambda m: 1013 + self._tide(m) + (7.2 * min(1, max(0, (m - 1200) / 3)) if m >= 1200 else 0))
+        rows = self._rows(lambda m: 1013 + self._tide(m) + (3.6 * min(1, max(0, (m - 600) / 3)) if m >= 600 else 0))
         r = environment.pressure_trend(self.T0 + dt.timedelta(hours=29, minutes=59), rows)
         self.assertEqual(r["level"], "平穩")
 
     def test_daily_floors_summary(self):
-        seq = [(0, 1015.0), (1, 1015.0), (4, 1007.8), (5, 1007.8), (300, 1007.8), (301, 1008.5), (302, 1008.5), (600, 1008.5), (603, 1015.3)]
+        seq = [(0, 1015.0), (1, 1015.0), (4, 1011.4), (5, 1011.4), (300, 1011.4), (301, 1012.1), (302, 1012.1), (600, 1012.1), (603, 1015.3)]
         rows = [{"dt": self.T0 + dt.timedelta(minutes=m), "hpa": v, "hpa_n": 60} for m, v in seq]
         steps = lambda t0, t1: 60 if (t0 - self.T0).total_seconds() / 60 >= 290 and (t0 - self.T0).total_seconds() / 60 < 400 else 0
-        d = environment.daily_floors("2026-11-07", rows=rows, steps_fn=steps)
-        self.assertEqual((d["電梯"], d["樓梯"], d["上"], d["下"]), (2, 1, 20, 21))   # 7.8→8.5 是 2 層、8.5→15.3 是 19 層
+        d = environment.daily_floors("2026-01-05", rows=rows, steps_fn=steps)
+        self.assertEqual((d["電梯"], d["樓梯"], d["上"], d["下"]), (2, 1, 10, 11))   # 11.4→12.1 是 2 層、12.1→15.3 是 9 層
         self.assertIn("電梯 2 次", d["line"])
 
     def test_daily_floors_unknown_steps(self):
         rows = [{"dt": self.T0 + dt.timedelta(minutes=m), "hpa": v, "hpa_n": 60} for m, v in [(0, 1015.0), (3, 1014.3)]]
-        d = environment.daily_floors("2026-11-07", rows=rows, steps_fn=lambda *_: None)
+        d = environment.daily_floors("2026-01-05", rows=rows, steps_fn=lambda *_: None)
         self.assertEqual(d["不知道"], 1)
         self.assertIn("不知道怎麼", d["line"])
 
     def test_daily_floors_none(self):
-        d = environment.daily_floors("2026-11-07", rows=[], steps_fn=lambda *_: None)
+        d = environment.daily_floors("2026-01-05", rows=[], steps_fn=lambda *_: None)
         self.assertIn("沒抓到", d["line"])
+
+
+if __name__ == "__main__":
+    unittest.main()

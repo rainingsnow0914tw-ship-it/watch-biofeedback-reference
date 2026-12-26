@@ -3,7 +3,20 @@ package com.example.watchbridge.phone
 import java.util.Calendar
 import java.util.TimeZone
 
-
+/**
+ * 🚪 出門前提醒帶錶（「事前」那一半；事後的鬧鐘在 WatchLeftBehind）。純函式（不碰 Android），離線測試在 src/test。
+ *
+ * 學法：從手機情境紀錄找「固定路線」＝離開 A 地的 Wi-Fi，5～90 分鐘後連上**另一個**已知地點 B 的 Wi-Fi。
+ *   - 只斷幾秒又連回同一地 → 不算。Wi-Fi 會自己抖一下，那不是出門。
+ *   - 出去一趟又回到原地（A→A）→ 不算，那不是固定路線。
+ * 每條路線各自把出門時刻排一排，相鄰差 ≤ 45 分鐘的連成一群（跨午夜也算同一群），
+ * 近 14 天裡有 ≥ 3 個不同日子的群，才算「平常這時候出門」。
+ * 提醒時間＝那群的第 25 百分位再提早 10 分鐘：用中位數的話，比平常早出門的日子會來不及。
+ * 資料不夠就沒有時段 → 不響（不瞎猜）。
+ *
+ * 響不響：現在人在 A、到了提醒時間後 25 分鐘內、錶最後一筆是 30 分鐘內而且在充電或脫下、今天這個時段還沒響過。
+ * 錶的資料太舊（不知道錶現在怎樣）→ 不響：不知道的時候叫，叫幾次就沒人理了。
+ */
 object DeparturePolicy {
     data class Ev(val t: Long, val kind: String, val ip: String?)
     data class Departure(val t: Long, val from: String, val to: String)
@@ -45,6 +58,13 @@ object DeparturePolicy {
         return out
     }
 
+    /**
+     * 算「幾點」用的時區：手機現在的時區，每次重讀。
+     * 出門時段講的是當地時間，寫死成某一個時區的話，別的地方的人每一次都會算錯；
+     * 記住第一次讀到的也不行 —— 人換了時區、手機跟著換，這裡要跟著換。
+     */
+    fun localZone(): TimeZone = TimeZone.getDefault()
+
     fun minuteOfDay(t: Long, tz: TimeZone): Int =
         Calendar.getInstance(tz).apply { timeInMillis = t }.let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
     fun weekday(t: Long, tz: TimeZone): Int = Calendar.getInstance(tz).apply { timeInMillis = t }.get(Calendar.DAY_OF_WEEK)
@@ -81,9 +101,9 @@ object DeparturePolicy {
 
     data class Watch(val ageMin: Long, val charging: Boolean, val offBody: Boolean)
 
-    /** 回這次要用的去重 key（要響），或 null（不響）。 */
-    fun shouldRemind(slot: Slot, nowMs: Long, tz: TimeZone, herPlace: String?, watch: Watch?, alreadySent: Set<String>): String? {
-        if (herPlace != slot.from) return null
+    /** 回這次要用的去重 key（要響），或 null（不響）。here＝人現在在哪個已知地點。 */
+    fun shouldRemind(slot: Slot, nowMs: Long, tz: TimeZone, here: String?, watch: Watch?, alreadySent: Set<String>): String? {
+        if (here != slot.from) return null
         val m = minuteOfDay(nowMs, tz)
         if (Math.floorMod(m - slot.remindMin, 1440) >= WINDOW_MIN) return null
         if (slot.weekdays.size < 5 && weekday(nowMs, tz) !in slot.weekdays) return null

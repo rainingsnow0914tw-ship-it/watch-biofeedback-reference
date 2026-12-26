@@ -5,23 +5,26 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    
+    <!-- 前景服務的類型用 connectedDevice，不用 dataSync：Android 15 起，dataSync 在 24 小時內總共只能跑 6 小時，
+         超過就被系統停掉（沒在幾秒內自己停就是 ANR）。這支做的事本來就是「跟一台連著的裝置互動」，
+         而 connectedDevice 不在那個時限的名單裡。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- connectedDevice 類型要求至少持有其中一個連線類權限 -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- /ring 使用鬧鐘音訊屬性，不受一般響鈴／靜音模式控制；震動是 normal permission。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- 12-09 code61 錶上通話：通話中手機螢幕關著也不能睡著（最多 25 分鐘就放掉）。 -->
+    <!-- 錶上通話：通話中手機螢幕關著也不能睡著（最多 25 分鐘就放掉）。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 重開機之後自己爬起來。沒有這個，手機重開一次電腦就再也連不上，
-         而且看不出來 —— 手錶照樣在收，只是我拿不到。 -->
+         而且看不出來 —— 手錶照樣在收，只是電腦拿不到。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    
+    <!-- 活動辨識（靜止／走路／車上）。執行期權限：App 裡會問一次，或電腦 adb pm grant。 -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    
+    <!-- 正在用哪個 App、用了多久（只有名字和時間，不讀內容）。特殊權限，要使用者本人到系統設定裡開；不開，其他功能照常。 -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
-    
+    <!-- 位置：人在外面時跟著身體現況一起送上自己的中轉站（見 BodyNow、Relay）。平常只讀系統現成的「最近一次位置」，
+         使用者在外面開口時才主動要一次新的。背景也要讀得到，所以多一個 BACKGROUND。不給權限就不會有位置，其他照常。 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -33,12 +36,13 @@
         </intent>
     </queries>
 
-    
+    <!-- Health Connect：讀三星自己判好的睡眠（見 HealthConnect.kt）。
+         ⚠ 這些是執行期權限，安裝完不會自己有：要嘛在 Health Connect 裡面授權，要嘛用 adb `pm grant`。 -->
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
-    <!-- 12-06 即時語音（陪伴聊天）：首頁按「講話」才開麥克風 -->
+    <!-- 即時語音（陪伴聊天）：首頁按「講話」才開麥克風 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
@@ -48,7 +52,7 @@
         android:label="阿寶橋接"
         android:theme="@android:style/Theme.DeviceDefault">
 
-        <!-- 12-03 code40：阿寶的手機畫面（聊天、今天、控制） -->
+        <!-- 阿寶的手機畫面（聊天、今天、控制、問題單） -->
         <activity
             android:name=".HomeActivity"
             android:exported="true"
@@ -71,7 +75,7 @@
             </intent-filter>
             <!-- ⚠ Health Connect 規定：沒有這個 intent-filter，
                  系統**不會**把 health 權限給這個 app，而且不會說為什麼。
-                 （這跟 08-26 漏掉 /audio pathPrefix 是同一類坑：
+                 （這跟下面 /audio 那一行是同一類坑：
                    宣告漏了，程式再對也沒用，兩邊都不報錯。） -->
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
@@ -90,14 +94,14 @@
             </intent-filter>
         </activity-alias>
 
-        
+        <!-- 收手錶送過來的資料。Wearable Data Layer 會自己叫醒它，不需要常駐，也不用使用者打開 App。 -->
         <service
             android:name=".WearReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/bio" />
-                <!-- ⚠ 2026-08-26：**這一行漏掉會安靜地整條路不通。**
+                <!-- ⚠ **這一行漏掉會安靜地整條路不通。**
                      手錶那邊 log 印「錄音已交給資料層」、手機的 onDataChanged
                      也寫好了 /audio 的處理 —— 但 manifest 只訂閱 /bio，
                      所以 WearableListenerService 根本不會被叫起來，
@@ -105,16 +109,17 @@
                      加路徑到資料層是「宣告」不是「程式」，很容易只改程式忘了改宣告。 -->
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/audio" />
             </intent-filter>
-            
+            <!-- 錶把說的話（文字）用 MessageClient 送 /said 過來。同一支 service，
+                 但 MESSAGE_RECEIVED 是另一個 action，要另外一個 intent-filter。 -->
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/said" />
-                <!-- 11-13 code33：錶的「燈」入口。少這一行整條路會安靜不通。 -->
+                <!-- 錶的「燈」入口。少這一行整條路會安靜不通。 -->
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/lamp" />
             </intent-filter>
         </service>
 
-        <!-- 12-09 code61 📞 錶上跟阿寶講電話：錶用 ChannelClient 開「/call」把麥克風的聲音串流過來（WatchCall.kt）。
+        <!-- 📞 錶上跟阿寶講電話：錶用 ChannelClient 開「/call」把麥克風的聲音串流過來（WatchCall.kt）。
              ⚠ CHANNEL_EVENT 跟 MESSAGE_RECEIVED 一樣要宣告路徑，漏了整條路安靜不通。 -->
         <service
             android:name=".CallReceiver"
@@ -125,7 +130,7 @@
             </intent-filter>
         </service>
 
-        
+        <!-- 優惠過濾：只把跟手錶有關的優惠通知轉到錶上（DealWatcher.kt）。「讀取通知」權限要手動給，或用 adb。 -->
         <service
             android:name=".DealWatcher"
             android:exported="true"
@@ -142,7 +147,7 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- 看門狗。exported=true 是為了讓我能用 adb 手動觸發做驗證 ——
+        <!-- 看門狗。exported=true 是為了能用 adb 手動觸發做驗證 ——
              沒有這個就只能等 15 分鐘才知道它對不對。
              它不接受任何參數，被亂觸發最多就是多檢查一次。 -->
         <receiver
@@ -154,7 +159,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- 2026-10-21 活動辨識：Google Play 服務在「狀態轉換」時把結果送到這裡（explicit intent，不用 intent-filter）。 -->
+        <!-- 活動辨識：Google Play 服務在「狀態轉換」時把結果送到這裡（explicit intent，不用 intent-filter）。 -->
         <receiver
             android:name=".ActivityReceiver"
             android:enabled="true"

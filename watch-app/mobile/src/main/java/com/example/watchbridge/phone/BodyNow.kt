@@ -8,7 +8,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-
+/**
+ * 身體現況：一小份「現在怎樣」的摘要，由手機自己算，給 GET /body/now 和雲端的備用腦用（Relay.pushBody）。
+ *
+ * 為什麼由手機算：原本的路是 錶 → 手機 → 家裡電腦整理成摘要 → 腦，電腦一關機，雲端的腦就什麼都看不到。
+ * 可是資料本來就一直在手機上。
+ *
+ * 只放數字摘要（最近心率、皮膚溫、動作量、有沒有戴、電量、手機情境、最近一次位置），不放原始資料。
+ * 每個數字都帶「幾分鐘前」：藍牙是成批送的，腦要能說「這是 N 分鐘前的」。沒有就不放，不補值。
+ */
 object BodyNow {
     private const val TAIL_BYTES = 250_000L
     private fun iso() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
@@ -108,8 +116,8 @@ object BodyNow {
             }
             out.put("phone", ph)
         }
-        runCatching { lastLocation(ctx)?.let { out.put("loc", it) } }   // 11-17 code34
-        
+        runCatching { lastLocation(ctx)?.let { out.put("loc", it) } }   // 最近一次的位置（有給定位權限才有）
+        // 手機現在的時區（會自動跟著所在地）。電腦拿來跟自己的時區比，就知道當地幾點，不用人講、也不用開什麼旅行模式。
         runCatching {
             val tz = java.util.TimeZone.getDefault()
             out.put("tz_id", tz.id).put("tz_off_min", tz.getOffset(System.currentTimeMillis()) / 60000)
@@ -117,8 +125,13 @@ object BodyNow {
         return out
     }
 
-    
-    
+    /**
+     * 主動跟系統要一次新的定位，最多等 waitMs。回 true＝等到了；沒權限、系統太舊、等不到都回 false，不擋後面的事。
+     *
+     * 平常只讀系統現成的「最近一次位置」（lastLocation，省電）。但沒有別的 App 在定位的時候，那個值會一直是舊的，
+     * 也沒有速度（實測坐車時十幾分鐘都沒有新的）。所以只在使用者開口、而且人不在家裡 Wi-Fi 時要一次（Relay.freshenBody）。
+     * 要到的定位，系統會記成「最近一次」，lastLocation 下次讀就是新的。
+     */
     fun freshLocation(ctx: Context, waitMs: Long = 8000): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false
@@ -140,6 +153,7 @@ object BodyNow {
         return got.get()
     }
 
+    /** 手機最近一次的位置：不主動開 GPS，只讀系統已經有的。沒權限或沒有就回 null。座標留到小數第 4 位（約 10 公尺）。 */
     private fun lastLocation(ctx: Context): JSONObject? {
         val fine = ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val coarse = ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED

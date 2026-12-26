@@ -1,25 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""沒有對，那些紀錄只是一堆躺在手錶裡的位元組。
+r"""每天對一下 —— 一個指令，把「拿紀錄去對身體資料」整套跑完。
 
-而**這件事不能靠我每次記得做**——我每一框都是新的，會忘。
-所以要變成一個指令。
+為什麼要有這支：
+    按過的每一顆按鈕、錄的每一段話，價值都在「事後真的有人去對」。
+    沒有對，那些紀錄只是一堆躺在手錶裡的位元組。
+
+    而**這件事不能靠每次記得做**。交給 AI 更是：每個新對話都是新的，它不會記得昨天做過什麼。
+    所以要變成一個指令。
 
 ## 順序是有理由的，不要調
 
 ```
-① 震動史      ← 最先做。dumpsys 只留最近一段，**過了就沒了**
-② 語音筆記    ← 手錶上的錄音，撈回來 + 本機 Whisper 轉錄
-③ 生理資料    ← 從手機拉（手錶→藍牙→手機→這裡）
-④ 判讀        ← 餵給 triage，寫進判斷日誌
+⓪   先看連線    ← 斷著的話，後面拉回來的都是舊資料，而報告會看起來很正常
+①   震動史      ← dumpsys 只留最近一段，**過了就沒了**
+②   語音筆記    ← 手錶上的錄音，撈回來 + 本機 Whisper 轉錄
+③   生理資料    ← 從手機拉（手錶→藍牙→手機→這裡），順便餵給 triage
+③.5 新不新      ← 連線好不好的真答案
+③.6 手機管路    ← 三星的睡眠判讀走這條，跟手錶是兩條線
+④   今天怎麼樣  ← 摘要，和一頁看得完的報告
+④.5 最近的語音  ← 不管它屬於哪一天
+⑤   今天的經過  ← 說過的話、按過的按鈕，和身體當時的反應
+⑥   還差多少    ← 校準進度；⑥.5 四條管路哪一段壞了
+⑦   設定        ← 有沒有東西自己變了
 ```
 
-**①放第一是因為它是唯一會消失的東西。** 其他四樣都在硬碟上，晚一分鐘做沒差；
-
-**那 5 次全部發生在之後，等我想去查的時候已經被輪掉了。**
+**①放這麼前面，是因為它是唯一會消失的東西。** 其他的都在硬碟上，晚一分鐘做沒差；
+震動史晚一小時做，可能就查不到「剛才是誰震的」了。
+真的這樣丟掉過證據：有一天按了 5 次「震了」，卻只抓過一次震動史，
+**那 5 次全部發生在之後，等想去查的時候已經被輪掉了。**
 
 用法：
-    python 每天對一下.py              # 今天"""
+    python 每天對一下.py              # 今天
+    python 每天對一下.py 2026-01-05   # 指定日期"""
 
 from __future__ import annotations
 
@@ -31,7 +44,9 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from 覆蓋率 import classify, headline
+from 覆蓋率 import classify, day_args, day_files, headline
+import 裝置
+import utf8_output
 
 HERE = Path(__file__).resolve().parent
 BIO = HERE.parent / "生理資料" / "手錶橋接"
@@ -44,18 +59,17 @@ def step(n: str) -> None:
 
 
 def run(script: str, *args: str) -> int:
-
+    # ⚠ **跑子行程之前一定要 flush。**
     #
     #   子行程是直接寫終端機的，而父行程的 print 還卡在緩衝區裡 ——
     #   結果子行程的輸出會**跑到父行程的標題前面**，
-
-    #   實際發生過：⑥ 那一節的進度條印在 ⑤ 的中間，我還以為 script 壞了。
+    #   看起來像「這個步驟什麼都沒印」。
+    #   實際發生過：⑥ 那一節的進度條印在 ⑤ 的中間，看起來像程式壞了。
     sys.stdout.flush()
     r = subprocess.run([sys.executable, str(HERE / script), *args],
                        cwd=str(HERE), encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
     # ⚠ 而且**失敗要講出來**。原本這裡只是 return，
-
-
+    #   於是子行程炸掉的樣子，跟「跑完了，沒有東西可印」一模一樣。
     if r.returncode != 0:
         print(f"  ⚠ {script} 離開碼 {r.returncode} —— **這一步沒跑完，上面缺的東西不代表沒事**")
         sys.stdout.flush()
@@ -80,7 +94,9 @@ def T(r: dict) -> datetime:
 
 
 def reconcile(day: str) -> None:
-    """ """
+    """按過的每一筆、說過的每一段，旁邊發生了什麼（逐筆版）。
+
+    平常不跑：全部印出來是一面牆，沒有人看得完。要查某一筆的細節時，再從 Python 叫它。"""
     recs = load(day)
     if not recs:
         print(f"  ⚠ {day} 的生理資料還沒到電腦上 —— 對照做不了")
@@ -166,18 +182,15 @@ def reconcile(day: str) -> None:
                     line += f"　動作中位 {statistics.median(act):.0f}　最大 {max(act):.0f}"
             print(line)
 
-
+        # ── 時間窗要不對稱，而且「震了」要往前找得更遠 ──────────
         #
-
-
-        #
-
+        #   **震動一定在按下去之前，不會在之後。** 對稱取窗有兩個壞處：
         #   · 往後看是浪費 —— 之後發生的事不可能是原因
-
+        #   · 往前看不夠遠 —— 被震醒、抬手、喚醒螢幕、找到 app、按下去，
         #     一分鐘只是**下限**，愣一下就三分鐘了
         #
-
-
+        #   所以「震了」往前找 5 分鐘、往後只留 1 分鐘（容忍手錶與紀錄的時鐘誤差）。
+        #   其他標記還是對稱的 —— 「不舒服」「起床」不是被外界觸發的。
         back, fwd = (300, 60) if m.get("tag") == "buzz" else (300, 300)
         near_n = [n for n in notifs
                   if -back <= (T(n) - t).total_seconds() <= fwd]
@@ -185,7 +198,7 @@ def reconcile(day: str) -> None:
             d = (T(n) - t).total_seconds()
             print(f"     通知 {d:+.0f}s　{n.get('pkg', '').split('.')[-1]}"
                   f" / {n.get('title', '')[:24]}")
-        # 震動史：±3 分鐘
+        # 震動史：跟通知用同一個窗
         near_b = []
         for b in buzz:
             try:
@@ -196,17 +209,19 @@ def reconcile(day: str) -> None:
                 near_b.append((bt, b))
         near_b.sort()
         for bt, b in near_b[:6]:
-            mine = "  ★ 我們的確認震（她按下去那一刻）"                 if "watchbridge" in b["pkg"] else ""
+            mine = "  ★ 我們的確認震（按下去那一刻）" if "watchbridge" in b["pkg"] else ""
             print(f"     震動 {(bt - t).total_seconds():+.0f}s　{b['ms']}ms"
                   f"　{b['pkg'].split('.')[-1]}{mine}")
 
-
+        # ── ★ 量出真正的反應時間 ★ ────────────────────────────
         #
-
-
+        #   按下「記一筆」的時候，我們的 app 會震一小下當確認 ——
+        #   **那一下就是按下去的精確時刻，而且系統會記下來。**
+        #   往前找最近一個「不是我們」的震動，兩者的差就是
+        #   「震動發生」到「按下去」的真實延遲。
         #
-
-
+        #   這個數字不用問人、不用估，**是量出來的**。
+        #   有了它，以後回推原因的窗口就有依據，不必猜「大概一分鐘吧」。
         if m.get("tag") == "buzz" and near_b:
             ours = [x for x in near_b if "watchbridge" in x[1]["pkg"]]
             others = [x for x in near_b if "watchbridge" not in x[1]["pkg"]]
@@ -216,12 +231,12 @@ def reconcile(day: str) -> None:
                 if cause:
                     gap = (press - cause[-1][0]).total_seconds()
                     print(f"     ⏱ **量到的反應時間 {gap:.0f} 秒**"
-                          f"（{cause[-1][1]['pkg'].split('.')[-1]} 震 → 她按下去）")
+                          f"（{cause[-1][1]['pkg'].split('.')[-1]} 震 → 按下去）")
 
         if m.get("tag") == "buzz" and not near_n and not near_b:
-
+            # ⚠ 這句要講得很清楚：**「沒查到」不等於「沒發生」**
             print("     ⚠ 前後沒有通知也沒有震動記錄 —— "
-                  "**這代表我沒抓到，不代表沒震**（震動史會被輪掉、通知白名單可能漏）")
+                  "**這代表沒抓到，不代表沒震**（震動史會被輪掉、通知白名單可能漏）")
 
     for v in voice:
         t = datetime.fromisoformat(v["t"])
@@ -238,33 +253,44 @@ def reconcile(day: str) -> None:
             print(line)
 
 
+def recent_voice(folder: Path, hours: int = 36) -> list[tuple[str, dict]]:
+    """最近幾小時撈回來的錄音 → [(錄音屬於哪一天, 那一筆)]。"""
+    fresh = []
+    for f in day_files(folder):
+        if datetime.now().timestamp() - f.stat().st_mtime > hours * 3600:
+            continue
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                fresh.append((f.stem, json.loads(line)))
+            except Exception:
+                continue
+    return fresh
+
+
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-    day = next((a for a in sys.argv[1:] if a.startswith("202")),
-               datetime.now().strftime("%Y-%m-%d"))
+    utf8_output.on()
+    day = next(iter(day_args(sys.argv[1:])), datetime.now().strftime("%Y-%m-%d"))
     print(f"═══ 對一下：{day} ═══")
 
     step("⓪ 先確認手錶跟手機還連著（斷了就自己救）")
-
+    # ⚠ 這一步放在最前面，是一次六個多小時的失聯換來的。
     #   那天所有東西看起來都正常 —— 錶面、心率、電量 —— 只有資料沒進手機。
-
+    #   而 Galaxy Wearable **不會自己重連，也不會通知**，它就停在「未連接」等人按。
     #   如果不先修這一條，後面拉回來的都是舊資料，而報告會看起來很正常。
-
-
     #
-    #   真正的答案在第③步之後才知道：**拉回來的資料新不新。**
-
+    #   但手機沒接在電腦上，只代表**這裡看不到**，不代表手錶跟手機斷了。
+    #   把「查不到」講成「它壞了」，就是喊狼來了。
+    #
+    #   真正的答案在第③.5 步才知道：**拉回來的資料新不新。**
+    #   那是端到端的事實，比藍牙狀態更硬。所以這裡只做「看得到就順手修」，
     #   看不到就明講看不到，把判斷留給資料本身。
-    r = subprocess.run(["sh", str(HERE / "手錶失聯救回來.sh")],
-                       capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", cwd=str(HERE), creationflags=_NO_WINDOW)
+    r = 裝置.run_sh(HERE / "手錶失聯救回來.sh")
     txt = (r.stdout or "") + (r.stderr or "")
     if "找不到 phone" in txt:
         print("  手機沒接在電腦上 —— **這一步跳過，不代表斷線**")
-        print("  （真正的答案看第③步拉回來的資料新不新）")
+        print("  （真正的答案看第③.5 步：拉回來的資料新不新）")
     else:
         print(txt.strip() or "（沒有輸出）")
 
@@ -290,88 +316,65 @@ def main() -> None:
             print("     （手錶每 5 分鐘送一次、藍牙有排隊，落後 15~20 分鐘算正常；"
                   "超過一小時就要看連線）")
 
-
+    # 🔴 為什麼要有③.6：有一次手機的 Health Connect 一直回 401，
     #    **連續三天一筆沒進來，而這支腳本從頭到尾都是綠的** ——
     #    因為第③步走的是手錶那條管路（我們自己的 app），它一直好的。
     #    一個系統有兩條管路，健康檢查只查一條，就等於沒查。
     step("③.6 手機那條管路（三星的睡眠判讀走這條，跟手錶是兩條線）")
     if run("手機資料接回來.py", "--days", "3"):
         print("  ⚠ 手機那條沒通 —— 上面有寫怎麼修。")
-        print("     ⚠ 沒通的時候『她昨晚睡了沒』就沒有答案，")
-        print("       因為我們自己的睡眠偵測是壞的（見 跨框交接.md 2026-08-30）。")
+        print("     ⚠ 沒通的時候『昨晚睡了沒』就沒有答案：")
+        print("       這套系統自己從心率推的睡眠只是猜的，不能當答案。")
     step("④ 今天怎麼樣")
 
-
+    # ⚠ 這裡原本是一大片逐筆輸出。**看不完的報告等於沒有報告**，所以換成一頁。
     #   舊的逐筆版留在 reconcile()，要細節的時候還叫得到。
     run("摘要層.py", day)
     import 今日報告
     print(今日報告.report(day))
 
-
+    #   ④ 是體檢表（有沒有事），⑤ 是經過（那時候在做什麼）。兩個都要留。
     #
-
-
+    # ── ④.5 為什麼要另外列「最近撈到的」──────────────────────
+    #   昨天下午錄的話，今天凌晨才撈回來，會被歸到昨天的檔；
+    #   而今天的報告只看今天，於是寫著「0 段語音」。
+    #   明明撈到了、也轉錄了，看報告的人卻只會以為沒收到。
     #
-    #   ④ 是體檢表（有沒有事），⑤ 是敘事（這跟我有什麼關係）。
-
-
-    #
-    #   我確實撈到了、也轉錄了 —— 但那兩段是**昨天下午錄的**，
-
-
-    #
-
-
+    #   🔴 **「歸到哪一天」跟「什麼時候撈到的」是兩件事，而報告只看了前者。**
+    #     半夜錄的、隔天才撈到的，全部會從報告裡消失，而且不會有人知道少了什麼。
     #
     #   所以這一節看的是**檔案的修改時間**（最近撈到的），不是錄音的日期。
     step("④.5 最近撈到的語音（不管它屬於哪一天）")
-    fresh = []
-    for f in sorted(VOICE.glob("2026-*.jsonl")):
-        if datetime.now().timestamp() - f.stat().st_mtime > 36 * 3600:
-            continue
-        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                fresh.append((f.stem, json.loads(line)))
-            except Exception:
-                continue
+    fresh = recent_voice(VOICE)
     if not fresh:
         print("  最近 36 小時沒有新撈到的語音")
-        print("  ⚠ 但那是「我沒撈到」——**手錶／手機連不上的時候也長這樣**")
+        print("  ⚠ 但那是「沒撈到」——**手錶／手機連不上的時候也長這樣**")
     else:
         print(f"  最近撈到 {len(fresh)} 段：")
-        for day, v in fresh:
+        for rec_day, v in fresh:      # 不能也叫 day：會把這份報告的日期蓋掉，後面「今天的經過」就變成別天的
             t = v.get("t", "")[11:19]
-            print(f"\n    {day} {t}")
+            print(f"\n    {rec_day} {t}")
             print(f"    「{v.get('text', '')}」")
 
-    step("⑤ 妳的一天")
+    step("⑤ 今天的經過")
     import 今天的故事
     print(今天的故事.故事(day))
 
-
-    #   答案是會，但**這件事有期限**。
-
-
+    # 每天標記是很煩的事，看不到終點就更煩。這件事**有期限**，所以要有一條每天看得到的進度條。
     step("⑥ 還差多少")
     run("校準進度.py")
 
-
-    #   查證結果：不是我（逐字稿裡我只執行過把它關掉的指令）。
-    #   **但它確實自己從 0 變回 1 了，而我不知道是什麼做的。**
-
-    #   下次它再變，變化前後發生什麼就查得到。
-
-
+    # 前面每一步都是細節，這一步直接回答「今天到底是哪一段壞了」。
     step("⑥.5 四條管路（今天到底哪一段不對）")
     run("四條管路.py")
 
+    # 有一次手錶的自動旋轉自己從關變回開，翻遍下過的指令，沒有一條是打開它的，
+    #   也不知道是什麼做的。所以每次都記一份設定：下次它再變，變化前後發生什麼就查得到。
     step("⑦ 設定有沒有自己變")
     run("誰動了設定.py")
 
     step("完成")
-    print("  ⚠ 上面每一行「沒查到」都要當成『我沒看到』，不是『沒發生』。")
+    print("  ⚠ 上面每一行「沒查到」都要當成『沒看到』，不是『沒發生』。")
 
 
 if __name__ == "__main__":

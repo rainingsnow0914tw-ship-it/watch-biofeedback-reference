@@ -2,12 +2,14 @@
 # -*- coding: utf-8 -*-
 r"""手錶一亮就收 —— 無線偵錯只開六分鐘，所以錶一連上，所有要 adb 的事一口氣做完。
 
+為什麼要有這支：
+    手錶的無線偵錯打開之後，大概六分鐘就自己關掉。
+    有一次錶已經打開在等了，電腦這邊卻先去查管路、拉手機資料、編新版 app，
+    輪到錶的時候六分鐘早就過了；接著 adb 的 mDNS 舊快取一直報一個已經沒人在的位址，
+    又白追了十五分鐘。
 
-那天凌晨的實際經過是：
-```
-→ adb 的 mDNS 舊快取讓我又追了十五分鐘的鬼
-```
-六分鐘的窗口裡，錶是最稀缺的東西 —— 應該是錶一亮、別的都停下來先收它。
+    **錯在順序：把「等錶」排在自己的工作後面。**
+    六分鐘的窗口裡，錶是最稀缺的東西 —— 應該是錶一亮、別的都停下來先收它。
 
 ## 做法
 
@@ -15,10 +17,12 @@ r"""手錶一亮就收 —— 無線偵錯只開六分鐘，所以錶一連上�
 
 ```
 ① 震動史      dumpsys 是滾動緩衝，約三天就被新的蓋掉 → 最容易消失，最先收
+② 裝新版 APK  只有錶上的版本比電腦上的舊才裝，裝完輕輕震一下讓人感覺得到
 ③ 錄音        下載很快；轉錄（whisper）比較慢，但檔案已經在電腦上了，斷線也不怕
 ```
 
 每一步都有時限，一步卡住不會吃掉後面的時間。
+全部寫進 `生理資料/手錶一亮就收.log`，之後直接看它就知道收到哪裡。
 
 用法：
     python 手錶一亮就收.py              # 一直等，收完就結束
@@ -42,7 +46,8 @@ GRADLE = HERE.parent / "watch-app" / "wear" / "build.gradle.kts"
 PKG = "com.example.watchbridge"
 
 sys.path.insert(0, str(HERE))
-from watch_connect import adb, connected_watch, discover, 埠開著  # noqa: E402
+from watch_connect import adb, connected_watch, discover_mdns, 埠開著  # noqa: E402
+import utf8_output  # noqa: E402
 
 
 def 記(msg: str) -> None:
@@ -89,14 +94,15 @@ def 電腦上版本() -> int | None:
 
 
 def 等錶() -> str:
-    記("在等手錶。她撥開無線偵錯的那一刻就會接上。")
+    記("在等手錶。無線偵錯一打開就會接上。")
     while True:
         got = connected_watch()
         if got:
             return got
-        for addr in discover():
-            if not 埠開著(addr):
-                continue
+        for addr in discover_mdns():
+            ip, _, port = addr.partition(":")
+            if not 埠開著(ip, int(port)):
+                continue          # mDNS 的舊快取：那個位址早就沒有人在了
             記(f"發現 {addr}，連線中")
             adb("connect", addr)
             time.sleep(2)
@@ -107,10 +113,7 @@ def 等錶() -> str:
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     serial = 等錶()
     t0 = time.time()
     記(f"✅ 接上了：{serial}　—— 開始計時，六分鐘")
@@ -130,7 +133,9 @@ def main() -> None:
                 記(f"   ✅ 錶上現在是 {新}（問過錶本人，不是看安裝指令說成功）")
                 adb("-s", serial, "shell",
                     f"am broadcast -a {PKG}.TEST_WEIGHT -p {PKG}", timeout=20)
-                記("   已經輕輕震兩下＋跳一行字 —— 要問她：有感覺到嗎？太輕還是剛好？")
+                記("   已經讓錶輕輕震兩下＋跳一行字 —— 問一下戴錶的人：有感覺到嗎？太輕還是剛好？")
+            elif ok:
+                記(f"   ⚠ 裝成功了，但錶上是 {錶上版本(serial)}，不是 {新} —— 版本號改了，APK 還沒重新編？")
         else:
             記("   不用裝")
 

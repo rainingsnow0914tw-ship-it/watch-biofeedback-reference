@@ -4,7 +4,18 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
-
+/**
+ * 監聽手錶上的通知，目標是拿到三星原生的跌倒偵測。
+ *
+ * 為什麼走通知這條路：跌倒偵測／SOS 是 `com.samsung.android.watch.safety_assistance` 做的，它有自己的通知頻道，
+ *   而手錶允許第三方監聽通知。通知是**推播不是輪詢**，系統直接回呼，延遲是毫秒級 —— 只要它發，這裡就是即時拿到。
+ *
+ * ⚠️ **但「跌倒時它到底會不會發那則通知」，只有真的摔一次才知道，而那個測試還沒做。**
+ *    所以這一支目前的價值是「收集證據」，不是「已經能偵測跌倒」。不要因為程式碼存在就以為功能成立。
+ *
+ * 授權：手錶上那個設定頁很難找，用 adb。恢復原廠或重新配對之後要重下一次：
+ *     adb shell cmd notification allow_listener com.example.watchbridge/com.example.watchbridge.FallWatcher
+ */
 class FallWatcher : NotificationListenerService() {
 
     override fun onListenerConnected() {
@@ -25,33 +36,32 @@ class FallWatcher : NotificationListenerService() {
         // 只記「可能跟緊急有關」的，不然一天幾百則通知會把資料檔灌爆。
         // ⚠ 寧可寬一點 —— 現階段的目的是**搞清楚跌倒到底會發什麼**，
         //   而不是精準過濾。等實測看到真正的那則長什麼樣再收窄。
-        // ⚠ 2026-08-20 改成**影子模式期間全部記**，理由是一次真實的失敗：
+        // ⚠ **測試階段全部記**，不照白名單丟，理由是一次真實的失敗：
         //
-        
-        //   （17:30:14 按的，17:29:56 三星健康發了「身體能量指數良好」—— 差 17 秒）。
-        //   另外 3 次**前後五分鐘一則通知都沒有** —— 但那不代表沒有通知，
-        //   **是代表發通知的那個 app 不在我的白名單裡，我根本沒看。**
+        //   戴的人按「震了」（錶莫名震了一下）按過好幾次，事後去對通知，大部分都對不上。
+        //   但那不代表沒有通知，**是代表發通知的那個 App 不在白名單裡，程式根本沒看。**
+        //   這一段的目的就是搞清楚「人感覺到的」跟「系統做的」對不對得上，
+        //   結果用一份猜出來的白名單，先把大部分證據丟掉了。
         //
-        
-        //   而我用一份猜出來的白名單，先把大部分證據丟掉了。
+        //   成本算過：通知一天大約幾十到幾百則，每則記幾十 bytes，
+        //   跟一天好幾萬筆的心跳間隔比，是零頭。
         //
-        //   成本算過：通知一天大約幾十到幾百則，每則記幾十 bytes；
-        //   相比之下 hr_ibi 一天 56,000 筆。**通知全記的成本是零頭。**
-        //
-        //   ⚠ 隱私：只記套件名、標題、內文前段。**訊息類 app 的內文不記**（見下）。
+        //   ⚠ 隱私：訊息類 App 的標題和內文**都不記**（見下）。
         val interesting = INTERESTING.any { pkg.contains(it, ignoreCase = true) }
-        
+        // 全收；等找出「是誰在震」之後，再改成 false、收窄回 INTERESTING。
         val shadowMode = true
 
         val ex = sbn.notification?.extras
         val title = ex?.getCharSequence("android.title")?.toString().orEmpty()
-        
-        
+        // ⚠ 內文只在「緊急類」才記。別人傳來的訊息內容不該進我們的資料檔 ——
+        //   這裡要的是「有沒有東西在震」，不是「誰說了什麼」。
         //   非緊急類只留套件名、標題長度與時間，那已經足夠做時間對照。
         val text = if (interesting)
             ex?.getCharSequence("android.text")?.toString().orEmpty() else ""
 
-        Log.w(TAG, "緊急類通知：$pkg / $title / $text")
+        // 系統日誌只印緊急類的。以前這一行在判斷之前，每一則通知的標題都會被印進日誌，
+        //   跟上面「非緊急類不記標題」說的相反：資料檔沒記，日誌卻記了。
+        if (interesting) Log.w(TAG, "緊急類通知：$pkg / $title / $text")
 
         if (!interesting && !shadowMode) return
 
@@ -67,21 +77,16 @@ class FallWatcher : NotificationListenerService() {
             put("post_t", sbn.postTime)
         }
 
-        // ⚠⚠ 2026-08-18：**這裡本來會直接放 T-3 火警震動，已經關掉。**
+        // ⚠⚠ **這裡本來會直接放 T-3 火警震動，已經關掉。**
         //
-        //   原本的邏輯是「看到 safety_assistance 的通知就震」，理由寫著
-        //   「三星那個門檻是它在幾百萬支錶上調出來的」。**那太天真了。**
-        //
-        
-        
-        //   「他手錶的時候會震動，不知道是提醒？還是我們系統的問題？」
-        //   —— **是我們的問題。**
+        //   原本的邏輯是「看到 safety_assistance 的通知就震」。**那太天真了。**
+        //   實測後果：戴著的人被無緣無故震了好多次，還分不出來是提醒、還是錶壞了。
         //
         //   真相：`safety_assistance` **會例行發標題 "SOS"、內文空白的通知**
-        //   （頻道 8280，importance 只有 LOW）。那八成是「SOS 功能已啟用」
+        //   （importance 只有 LOW）。那八成是「SOS 功能已啟用」
         //   的常駐指示，跟有沒有人跌倒完全無關。
         //
-        //   **而我到現在還不知道「真的跌倒」的那則通知長什麼樣** ——
+        //   **而「真的跌倒」的那則通知長什麼樣，到現在還沒有人看過** ——
         //   要做完假摔測試、看到真的那一則，才有辦法分辨。
         //
         //   在那之前，正確的行為是：**只記錄，不動作。**
@@ -91,7 +96,7 @@ class FallWatcher : NotificationListenerService() {
         //   要恢復動作的條件（三個都要）：
         //     ① 做過假摔測試，看到真的跌倒通知
         //     ② 能用 title / text / channel 把它跟這些常駐 SOS 分開
-        //     ③ 那個判別式在影子模式跑過，確認不會誤觸
+        //     ③ 那個判別式先只記錄不動作地跑過一段時間，確認不會誤觸
         if (pkg.contains("safety_assistance", ignoreCase = true)) {
             Log.w(TAG, "三星 SOS 通知（title=$title）—— **只記錄，不震**，" +
                 "因為還分不出這是常駐指示還是真的跌倒")
@@ -104,7 +109,7 @@ class FallWatcher : NotificationListenerService() {
         /**
          * 會被記錄下來的套件關鍵字。
          *
-         * safety_assistance 是主角；其他幾個放進來是因為**我還不確定
+         * safety_assistance 是主角；其他幾個放進來是因為**還不確定
          * 跌倒的通知是從哪一個套件出來的** —— 有可能是 shealth、
          * 也有可能是系統的 emergency 元件。實測之後再收窄。
          */

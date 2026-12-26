@@ -15,7 +15,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-
+/**
+ * 🎬 錄動作 —— 教錶認自己的日常動作。
+ *
+ * 流程：按一顆 → 倒數 3 秒（每秒輕震）→ 長震一下開始 → 做動作 → 按「停止」→ 震兩下。
+ * 真正在錄的是 CollectorService 裡的 FallRecorder「錄動作」模式：服務在背景，螢幕暗了也照錄。
+ * 檔案在錶上 files/motion_rec/<時間>_<標籤>.jsonl；電腦那一半是 bridge/動作學習.py（拉回來、切段、訓練）。
+ *
+ * 不用每做一下就按標記：電腦端看動作能量，自動切成一次一次。
+ */
 class MotionLabActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
@@ -134,7 +142,7 @@ class MotionLabActivity : Activity() {
     }
 
     companion object {
-        
+        // 標籤要跟 bridge/動作學習.py 開頭那張表一致。坐著就能做的排前面，要躺下的排最後。
         // 拿起／放下錄同一段（拿起看→放下，連做 30 次），電腦用手腕角度切成兩類。
         val OPTIONS = listOf(
             "📱 拿手機看→放下" to "phone",
@@ -143,7 +151,7 @@ class MotionLabActivity : Activity() {
             "✍️ 寫字" to "writing",
             "🙆 伸懶腰" to "stretch",
             "🌀 其他（不動、講話）" to "other",
-            "🍑 橋式（回家再錄）" to "bridge",
+            "🍑 橋式（要躺著做）" to "bridge",
         )
     }
 }

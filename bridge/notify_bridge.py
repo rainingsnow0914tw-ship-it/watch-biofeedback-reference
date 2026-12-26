@@ -1,7 +1,9 @@
 """本地通知橋 —— 電腦推訊息到手機，完全不經過雲端。
 
 為什麼是這個做法：
+    要「電腦通知手機」，第一個想到的多半是推播服務
     （Firebase、LINE、Telegram）。但那些都要把訊息送出網際網路，
+    繞一圈再回到同一個房間裡的手機。
 
     這支不繞。電腦開一個 WebSocket server，手機用瀏覽器連進來，
     訊息直接在區網內走完。沒有帳號、沒有金鑰、沒有第三方伺服器，
@@ -21,6 +23,7 @@
         await bridge.start()
         await bridge.push("心率到 120 了", level="warn")
 
+【注意】電腦開著 VPN 的時候：
         VPN 會改寫路由，手機可能連不到電腦的區網 IP。
         連不上的話第一件事是把 VPN 關掉再試。"""
 
@@ -32,9 +35,14 @@ import socket
 import sys
 from datetime import datetime
 
-import websockets
-from websockets.http11 import Response
-from websockets.datastructures import Headers
+try:
+    import websockets
+    from websockets.http11 import Response
+    from websockets.datastructures import Headers
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError("要先裝 websockets：python -m pip install websockets", name=e.name) from None
+
+import utf8_output
 
 PORT = 8765
 
@@ -149,15 +157,20 @@ connect();
 def lan_ips() -> list[str]:
     """列出本機所有可能的區網 IP，最可能的排最前面。
 
+    踩過的坑：
+        原本只用「開 UDP socket 假裝連 8.8.8.8，看作業系統選哪個來源位址」
+        這招取單一 IP。它在乾淨的機器上是對的，但電腦開著 VPN 的時候，
         路由到 8.8.8.8 當然走 VPN，於是拿到 10.0.0.X（VPN 內部位址）。
         手機連那個永遠連不到。
 
+        更糟的是這種錯誤「看起來成功」：程式正常啟動、印出一個像樣的網址，
         只有真的拿手機去連才會發現是死的。
 
     改法：不猜單一答案，列出全部候選並排序 ——
         192.168.x.x  家用路由器最常見，優先
         172.16–31.x  企業／Docker 網段，次之
-        10.x.x.x     VPN 最愛用這段，排最後"""
+        10.x.x.x     VPN 最愛用這段，排最後
+    並且全部印給使用者看，猜錯了還有別的可以試。"""
     found: set[str] = set()
 
     # 路由法：拿得到就收下，它在沒有 VPN 時是最準的
@@ -201,7 +214,10 @@ def lan_ip() -> str:
 class NotifyBridge:
     """WebSocket 通知伺服器。可獨立跑，也可以被別的程式 import。"""
 
-    def __init__(self, port: int = PORT):
+    def __init__(self, port: int = PORT, host: str = "0.0.0.0"):
+        """port 給 0 是「請系統挑一個現在沒人用的」，開好之後 self.port 就是真的那一個。
+        host 預設讓同一個 Wi-Fi 的手機都連得到；只給自己這台用（例如測試）就填 127.0.0.1。"""
+        self.host = host
         self.port = port
         self.clients: set = set()
         self._server = None
@@ -220,7 +236,8 @@ class NotifyBridge:
     async def _http(self, connection, request):
         """非 WebSocket 的請求就回傳網頁。
 
-        這樣 HTTP 跟 WebSocket 共用同一個 port——手機只要記一個網址，"""
+        這樣 HTTP 跟 WebSocket 共用同一個 port——手機只要記一個網址，
+        不用分「網頁在 8765、WebSocket 在 8766」那種容易記錯的設定。"""
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return None                     # 交給 websockets 正常處理
         body = PAGE.encode()
@@ -231,9 +248,17 @@ class NotifyBridge:
 
     async def start(self) -> str:
         self._server = await websockets.serve(
-            self._handler, "0.0.0.0", self.port, process_request=self._http
+            self._handler, self.host, self.port, process_request=self._http
         )
+        self.port = self._server.sockets[0].getsockname()[1]
         return f"http://{lan_ip()}:{self.port}"
+
+    async def stop(self) -> None:
+        """關門，連著的手機也一起放掉。"""
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
 
     async def push(self, text: str, level: str = "",
                    pattern: list[int] | None = None) -> int:
@@ -290,6 +315,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

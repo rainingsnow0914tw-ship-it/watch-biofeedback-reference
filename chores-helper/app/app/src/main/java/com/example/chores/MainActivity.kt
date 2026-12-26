@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         }
         col.addView(TextView(this).apply { text = "① 信箱網址"; textSize = 16f; setTypeface(null, Typeface.BOLD) })
         val urlBox = EditText(this).apply {
-            hint = "http://192.168.0.23:8080 或 https://….run.app"
+            hint = "http://192.168.x.x:8080 或 https://….run.app"
             setText(Store.url(this@MainActivity)); inputType = InputType.TYPE_TEXT_VARIATION_URI
         }
         col.addView(urlBox); col.addView(pasteBtn(urlBox))

@@ -9,7 +9,16 @@ import com.google.android.gms.wearable.Wearable
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-
+/**
+ * 把手錶上的錄音，**走藍牙**送到手機。
+ *
+ * 為什麼：錄音本來只能用 adb 撈，而手錶的無線偵錯會自己關掉 —— 錄音就躺在錶上沒人知道，
+ * 電腦那邊還以為「目前沒有任何錄音」。其實通道早就有了：生理資料走的 DataClient＋Asset，
+ * 本來就是設計來傳二進位檔案的。
+ *
+ * ⚠ 送完不刪錶上的檔案。`putDataItem` 成功只代表**寫進了本機資料層**，不代表手機收到了：
+ *   「送出去了」跟「它到了」是兩件事。錄音一筆一兩百 KB、一天幾筆，留著不痛。
+ */
 class AudioSender(private val ctx: Context) {
 
     private val prefs = ctx.getSharedPreferences("audio_sender", Context.MODE_PRIVATE)
@@ -19,31 +28,39 @@ class AudioSender(private val ctx: Context) {
      *
      * ★ 這是唯一可信的回執：**手機寫檔成功之後會把項目刪掉**，
      *   所以「項目不見了」＝「真的送到了」。
+     *
+     * 這次沒問到就回 null，不能回空的：空的意思是「全部都被手機收走了」（見 AudioReceiptPolicy）。
      */
-    private fun livePaths(): Set<String> = runCatching {
+    private fun livePaths(): Set<String>? = runCatching {
         Tasks.await(Wearable.getDataClient(ctx).dataItems, 20, TimeUnit.SECONDS)
             .use { buf ->
                 buf.mapNotNull { it.uri.path }.filter { it.startsWith("$PATH/") }.toSet()
             }
     }.getOrElse {
-        Log.w(TAG, "問不到資料層現況，這輪不動已送出的狀態：$it")
-        // ⚠ 問不到的時候回 null 語意的空集合是**危險**的 ——
-        //   那會讓「還沒送到」被誤判成「已送到」。所以呼叫端要另外判斷。
-        emptySet()
+        Log.w(TAG, "問不到資料層現況，這輪不收回執，送出去的照舊等：$it")
+        null
     }
 
-    
+    /**
+     * 送一輪。回傳這次送出幾個檔。
+     *
+     * ⚠⚠ **這裡曾經有一個安靜掉檔的 bug**：第一版拿 putDataItem 成功當成「送到了」，直接記成已送。
+     * 結果錶上寫著已送出、手機好幾個小時後還是空的，而且**永遠不會重試** —— 因為狀態已經寫成送過了。
+     * 諷刺的是「送出去跟它到了是兩件事」那句話當時就寫在註解裡。**註解寫對了不等於程式做對了。**
+     *
+     * 現在分三段：
+     *   ① 先問資料層：上一輪送的還在不在？不在了 = 手機吃掉了 = 真的送達
+     *   ② 還在而且超過 STUCK_MS → 卡住了，改個欄位重送（同內容不會觸發變更）
+     *   ③ 沒送過的才送新的
+     */
     fun sendOnce(): Int {
         var n = 0
         // ── ① 收回執 ──────────────────────────────────────────
-        val live = livePaths()
-        for ((k, v) in prefs.all) {
-            if (!k.startsWith("pending_")) continue
-            val path = v as? String ?: continue
-            if (path !in live) {
-                prefs.edit().remove(k).putBoolean("done_" + k.removePrefix("pending_"), true).apply()
-                Log.i(TAG, "錄音送達確認：${k.removePrefix("pending_")}（資料層已清空）")
-            }
+        val pending = prefs.all.filterKeys { it.startsWith("pending_") }
+            .mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix("pending_") to it } }.toMap()
+        for (key in AudioReceiptPolicy.delivered(pending, livePaths())) {
+            prefs.edit().remove("pending_$key").putBoolean("done_$key", true).apply()
+            Log.i(TAG, "錄音送達確認：$key（資料層已清空）")
         }
 
         for (f in scan()) {
@@ -78,7 +95,7 @@ class AudioSender(private val ctx: Context) {
                 dataMap.putLong("mtime", f.lastModified())
                 dataMap.putLong("size", f.length())
                 // ⚠ **重送一定要改到內容**，否則 DataClient 當成沒變、不發事件。
-                //   2026-08-26 實測：同路徑同內容重送，putDataItem 回成功但什麼都沒發生。
+                //   實測：同路徑同內容重送，putDataItem 回成功但什麼都沒發生。
                 dataMap.putInt("try", tries)
             }.asPutDataRequest().setUrgent()
 
@@ -104,8 +121,7 @@ class AudioSender(private val ctx: Context) {
      * 找錄音。**兩個資料夾都要找，而且要進子資料夾。**
      *
      * ⚠ 三星把錄音放在 `Recordings/Voice Recorder/` 這個**子資料夾**裡，
-     *   而且會隨版本搬家（08-20 那筆在 `Music/Voice Recorder/`，
-     *   08-25 之後在 `Recordings/Voice Recorder/`）。
+     *   而且會隨版本搬家（同一支錶就看過 `Music/Voice Recorder/` 和 `Recordings/Voice Recorder/` 兩種）。
      *   所以不要寫死路徑，遞迴找。
      */
     private fun scan(): List<File> = DIRS.flatMap { d ->
@@ -123,7 +139,12 @@ class AudioSender(private val ctx: Context) {
         }
     }.sortedBy { it.lastModified() }
 
-    
+    /**
+     * 是不是**使用者錄的**，而不是手錶自己帶的音檔。
+     *
+     * ⚠ 音樂資料夾底下有三星的內建鈴聲。第一版只用副檔名過濾，會把鈴聲當成錄音送過去。
+     *   這是「**只看形狀不看來源**」的典型錯：副檔名只說明它是音檔，不說明是誰放的。
+     */
     private fun isVoiceNote(f: File): Boolean {
         val path = f.absolutePath
         if (path.contains("/Samsung/")) return false        // 內建資源
@@ -150,7 +171,7 @@ class AudioSender(private val ctx: Context) {
         /**
          * 交給資料層之後多久還沒被吃掉，就當成卡住、重送。
          *
-         * 30 分鐘：正常送達是幾分鐘內的事（實測 08-27 重送後約 16 分鐘內落地，
+         * 30 分鐘：正常送達是幾分鐘內的事（實測重送後約 16 分鐘內落地，
          * 而那 16 分鐘大部分是在等下一輪傳送輪）。留一點餘裕給手機不在身邊的情況 ——
          * **手機不在的時候本來就送不到，那不是卡住。**
          */

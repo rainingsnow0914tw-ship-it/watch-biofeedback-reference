@@ -1,9 +1,11 @@
 import hashlib
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import 恢復手錶尾段 as recovery
 
@@ -33,6 +35,23 @@ class LocalTailRecoveryTest(unittest.TestCase):
         self.assertEqual(recovery.restore("watch", self.day, len(self.full)), "restored")
         self.assertEqual(self.target.read_bytes(), self.full)
         self.assertEqual((recovery.BACKUP / self.target.name).read_bytes(), self.old)
+
+    def test_a_swap_that_is_refused_once_does_not_block_that_day_for_good(self):
+        """別的程式剛好開著那個檔，換檔會被拒絕。以前會留下自己的暫存檔，之後每一次都因為它在而不肯修。"""
+        digest = hashlib.sha256(self.full).hexdigest().encode()
+        recovery.adb = lambda serial, command, *args, **kwargs: (
+            self.full[len(self.old):] if command == "tail" else digest + b"  file\n")
+        (recovery.PC / f"{self.day}.jsonl.recovering").write_bytes(b"left by an old run")
+        real, refusals = os.replace, iter([PermissionError(5, "in use")])
+
+        def busy_once(a, b):
+            for e in refusals:
+                raise e
+            real(a, b)
+        with patch.object(os, "replace", busy_once):
+            self.assertEqual(recovery.restore("watch", self.day, len(self.full)), "restored")
+        self.assertEqual(self.target.read_bytes(), self.full)
+        self.assertEqual([f.name for f in recovery.PC.glob("*.tmp")], [], "不留暫存檔")
 
     def test_hash_mismatch_never_replaces_original(self):
         recovery.adb = lambda serial, command, *args, **kwargs: (

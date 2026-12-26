@@ -14,8 +14,8 @@ spec.loader.exec_module(calibration)
 
 class SleepCalibrationTest(unittest.TestCase):
     def test_cross_midnight_minutes_require_half_minute_overlap(self):
-        start = dt.datetime(2026, 9, 1, 23, 59, 30, tzinfo=calibration.LOCAL_TZ)
-        end = dt.datetime(2026, 9, 2, 0, 1, 20, tzinfo=calibration.LOCAL_TZ)
+        start = dt.datetime(2026, 9, 1, 23, 59, 30).astimezone()      # 不管在哪個時區跑，都是當地的午夜
+        end = dt.datetime(2026, 9, 2, 0, 1, 20).astimezone()
         self.assertEqual(calibration._睡著分鐘(start, end), {
             ("2026-09-01", "23:59"), ("2026-09-02", "00:00")
         })
@@ -28,8 +28,8 @@ class SleepCalibrationTest(unittest.TestCase):
         self.assertLess(gap[0], holdout[0])
 
     def test_unknown_or_awake_stage_never_becomes_sleep_label(self):
-        day = dt.datetime.now(calibration.LOCAL_TZ).date() - dt.timedelta(days=1)
-        start = dt.datetime.combine(day, dt.time(0, 0), calibration.LOCAL_TZ)
+        day = dt.date.today() - dt.timedelta(days=1)
+        start = dt.datetime.combine(day, dt.time(0, 0)).astimezone()
         end = start + dt.timedelta(minutes=2)
         record = {
             "session_end_time": end.isoformat(),
@@ -58,13 +58,13 @@ class SleepCalibrationTest(unittest.TestCase):
     def test_off_body_heart_rate_does_not_set_daily_threshold(self):
         day = "2026-09-09"
         rows = [
-            {"t": day + "T00:00:00+08:00", "type": "motion", "on_body": "on",
+            {"t": day + "T00:00:00+00:00", "type": "motion", "on_body": "on",
              "still_ratio": 0.9},
-            {"t": day + "T00:00:01+08:00", "type": "hr_ibi", "on_body": "off",
+            {"t": day + "T00:00:01+00:00", "type": "hr_ibi", "on_body": "off",
              "status": 1, "hr": 150},
-            {"t": day + "T00:00:02+08:00", "type": "hr_ibi", "on_body": "on",
+            {"t": day + "T00:00:02+00:00", "type": "hr_ibi", "on_body": "on",
              "status": 1, "hr": 60},
-            {"t": day + "T00:00:03+08:00", "type": "hr", "on_body": "on",
+            {"t": day + "T00:00:03+00:00", "type": "hr", "on_body": "on",
              "bpm": 70},
         ]
         with tempfile.TemporaryDirectory() as dirname:

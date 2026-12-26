@@ -12,7 +12,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-
+/**
+ * 跌倒測試錄影機 —— 把慣性感測器的原始波形整段錄下來。
+ *
+ * 為什麼是「全錄」而不是「偵測到才錄」：假摔測試很難請人做第二次。先設門檻、超過才錄的話，
+ *   門檻一設錯，整場就白做，而且事後補不回來。所以測試階段全部錄下來，門檻等看過真實波形再定。
+ *
+ * 為什麼用 Android 的 SensorManager，不用三星 SDK：三星那邊的加速度計只給 x/y/z 三個整數，沒有陀螺儀、沒有重力方向；
+ *   跌倒偵測要「加速度大小、角速度大小、垂直角度」三個一起看。兩層並存：三星繼續收生理資料，這一層專門做慣性。
+ *
+ * 用法（從電腦下指令，被測的人只要專心摔）：
+ *     adb shell am broadcast -a com.example.watchbridge.REC_START --es tag "站姿假摔"
+ *     adb shell am broadcast -a com.example.watchbridge.REC_STOP
+ */
 class FallRecorder(private val ctx: Context) : SensorEventListener {
 
     private val sm = ctx.getSystemService(SensorManager::class.java)
@@ -29,11 +41,11 @@ class FallRecorder(private val ctx: Context) : SensorEventListener {
         val out = mutableListOf<Pair<String, Sensor>>()
         val all = sm.getSensorList(Sensor.TYPE_ALL)
 
-        // 2026-08-13 實測：32G 那顆**用不了**。
+        // 有些三星錶另外有一顆量程 32G 的加速度計，捕捉撞擊最理想，但**第三方 App 用不了**：
         // dumpsys 顯示它要 com.samsung.permission.SSENSOR —— 那是三星簽章級權限，
-        // 只有系統／三星自簽的 app 拿得到，我們申請不到。
+        // 只有系統／三星自簽的 app 拿得到。
         // 症狀很陰險：registerListener **成功**，但一筆資料都不送。
-        // （所以「註冊成功」不等於「收得到」，這跟前一晚「服務活著但不收資料」同一種病。）
+        // 所以「註冊成功」不等於「收得到」。
         //
         // 一般的 android.sensor.accelerometer 是 perm: n/a，免權限。
         // 代價是量程比較小，撞擊夠大時會飽和 —— 所以把量程記進表頭，
@@ -52,7 +64,12 @@ class FallRecorder(private val ctx: Context) : SensorEventListener {
 
     private val nameOf = mutableMapOf<Sensor, String>()
 
-    
+    /**
+     * 「錄動作」模式（MotionLabActivity 用）：教錶認日常動作。
+     *   - 只錄 acc／gyro／grav 三軌（grav＝手腕角度），50 Hz 就夠，檔案小十倍
+     *   - 存 files/motion_rec/：資料夾用英文，adb 拉檔才不會被中文路徑卡住
+     *   - 錄的期間抓 PARTIAL_WAKE_LOCK（最多 30 分鐘自動放）：螢幕暗了也不能斷。服務平常不抓，只有錄的這幾分鐘
+     */
     fun startMotion(tag: String): String = start(tag, motion = true)
 
     private var wake: android.os.PowerManager.WakeLock? = null
@@ -116,9 +133,9 @@ class FallRecorder(private val ctx: Context) : SensorEventListener {
     override fun onSensorChanged(e: SensorEvent) {
         val w = writer ?: return
         val name = nameOf[e.sensor] ?: return
-        // 2026-08-13 實測：**不同感測器的時間戳基準不一樣**。
-        // offbody 那顆先送了一筆，我拿它當起點，結果陀螺儀的相對時間
-        // 變成 24842606 毫秒（六小時多）—— 因為兩顆用不同的時鐘。
+        // 實測：**不同感測器的時間戳基準不一樣**。
+        // 佩戴偵測那顆先送了一筆，拿它當起點，陀螺儀的相對時間
+        // 就變成好幾個小時 —— 因為兩顆用不同的時鐘。
         //
         // 跌倒偵測要把加速度和角速度**對齊到同一條時間軸**上看，
         // 對錯了整個判斷就毀了。所以這裡**存原始奈秒不做正規化**，
@@ -146,7 +163,13 @@ class FallRecorder(private val ctx: Context) : SensorEventListener {
 }
 
 
-
+/**
+ * 🗣 用講的教動作：在錶上說「我在摺衣服」→ 錶自己開 50Hz 錄音；說「好了」或滿 10 分鐘 → 停。
+ *
+ * 為什麼不用選單：日常動作沒有固定的清單，選單永遠追不上；用講的就不用事先列。
+ * 標籤不在錶上決定：錶只負責錄，那句話叫什麼動作由電腦端用時間對回去；
+ * 不是在教動作的（例如「我在家」）就算錄了，也不會拿來學。
+ */
 object VoiceTeach {
     private val h = android.os.Handler(android.os.Looper.getMainLooper())
 

@@ -3,7 +3,17 @@ package com.example.watchbridge.phone
 import org.json.JSONObject
 import java.io.File
 
-
+/**
+ * 把一天的原始資料，壓成「可以拿去跟現實對照」的幾句話。
+ *
+ * 輸出的每一句話都必須**可以被現實否證**。「今天狀態不錯」不行，那種話對不上也看不出來；
+ * 「從幾點到幾點幾乎沒動」可以，翻開自己的筆記就知道對不對。
+ *
+ * ## 三條寫死的規矩
+ * 1. **只講觀察到的，不講推論出來的。** 講「這段時間動作量很低」，不講「睡著了」—— 也可能是躺著看手機。
+ * 2. **沒有資料就說沒有資料。** 跳過不提，會讓「不知道」看起來像「沒事發生」。
+ * 3. **每一句都附時間。** 沒有時間的句子對不了。
+ */
 object Reconcile {
 
     data class Fact(val 標題: String, val 內容: String)
@@ -47,7 +57,7 @@ object Reconcile {
                     motion += Triple(t, o.optDouble("activity", -1.0), o.optDouble("still_ratio", -1.0))
                     motionVersions += o.optInt("mv", 1)
                 }
-                // ⚠ on_body 在 2026-08-16 從布林改成三態字串（on/off/unknown）。
+                // ⚠ on_body 有兩代格式：早期是布林，後來改成三態字串（on/off/unknown）。
                 //   `optBoolean` 對字串一律回 false —— 會把所有新資料判成「沒戴」，
                 //   而且不會報錯。所以一定要兩種格式都讀。
                 isAv -> states += Triple(t, onBodyOf(o) == "on", o.optBoolean("charging", false))
@@ -67,7 +77,7 @@ object Reconcile {
 
         // ── 中斷 ──────────────────────────────────────────────
         // 這一段刻意放在最前面。**沒收到資料的時段，任何其他結論都不適用**，
-        
+        // 看的人要先知道哪幾段是「不知道」。
         val gaps = ArrayList<String>()
         for (i in 1 until all.size) {
             val a = minutesOf(all[i - 1]); val b = minutesOf(all[i])

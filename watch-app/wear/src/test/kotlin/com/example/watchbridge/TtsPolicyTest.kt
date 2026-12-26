@@ -1,6 +1,6 @@
 package com.example.watchbridge
 
-/** Standalone offline test (12-02 critic-4)：語音引擎等多久、何時重建、每句回報怎麼寫。跑法同 SayPolicyTest（見 工程日誌 11-06）。 */
+/** 離線測試（自帶 main，不用 JUnit）：語音引擎等多久、何時重建、每句回報怎麼寫。 */
 object TtsPolicyTest {
     @JvmStatic
     fun main(args: Array<String>) {
@@ -23,8 +23,8 @@ object TtsPolicyTest {
         }
         case("ready right at the deadline still speaks") { check(P.engineStep(true, 8_200, true) == SPEAK) }
 
-        // 11-21 20:44 溫泉鎮重播：引擎一直沒好。以前 4 秒安靜放棄；現在 4 秒重建一次、8 秒照實回報，有上限
-        case("11-21 replay: engine never ready -> exactly one rebuild, give up at 8 s, bounded") {
+        // 引擎一直沒好：第一版 4 秒就安靜放棄；現在 4 秒重建一次、8 秒照實回報，有上限
+        case("engine never ready -> exactly one rebuild, give up at 8 s, bounded") {
             var t = 0L; var rebuilt = false; var rebuilds = 0; var ticks = 0
             while (true) {
                 val s = P.engineStep(false, t, rebuilt)

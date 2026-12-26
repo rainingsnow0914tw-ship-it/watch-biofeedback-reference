@@ -1,6 +1,23 @@
-# Default is read-only. Real use requires a separately authorized restart window.
+﻿# 換上新版收集器 —— 改過 hc_puller.py 之後，把正在跑的那一份換成新的。
+#
+# 為什麼不直接「結束所有 pythonw.exe」：背景可能同時有好幾個 pythonw（watch_puller 也是），
+# 關錯一個，另一條管路就安靜地停了，而且不會有人發現。
+# 所以這支只認「指令列裡寫著這個資料夾的 hc_puller.py」的那一個，剛好一個才動手；
+# 零個、兩個、或看不到指令列，都停下來說原因，不猜。
+# 換完也不看「有沒有叫起來」，要看到新的程序、而且日誌裡多了一行新的啟動記號才算數。
+#
+# 它只認得由 啟動收資料.bat（或 run-health-puller-hidden.vbs）叫起來的那一份。
+# 用工作排程器跑的不需要這支：直接結束那個 pythonw，五分鐘內排程會自己叫新的起來（docs/DEVELOPMENT.md）。
+#
+# 用法：
+#     .\換上新版收集器.ps1                    只看不動（預設），列出它會做什麼
+#     .\換上新版收集器.ps1 -DryRun:$false     真的換
+#     .\換上新版收集器.ps1 -TestLogic         用假資料檢查判斷邏輯，不碰任何真的程序
+#
+# ⚠ 這個檔要存成「有 BOM 的 UTF-8」：Windows PowerShell 5.1 看不到 BOM 就會用系統的舊編碼讀，
+#   下面的中文檔名會變成亂碼，找不到檔案。
 [CmdletBinding()]
-param([switch]$DryRun = $true, [switch]$Rollback, [switch]$TestLogic)
+param([switch]$DryRun = $true, [switch]$TestLogic)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -8,8 +25,6 @@ $Bridge = $PSScriptRoot
 $Collector = Join-Path $Bridge 'hc_puller.py'
 $Launcher = Join-Path $Bridge 'run-health-puller-hidden.vbs'
 $Bat = Join-Path $Bridge '啟動收資料.bat'
-$Backup = "$Collector.bak-20261004-夜"
-$ExpectedBackupHash = 'e9fe88566579191b0d1d6c82f927d4dfc21730095c01e089a3294286704e9e1f'
 $Log = Join-Path (Split-Path $Bridge -Parent) '生理資料\puller.log'
 $Lock = Join-Path $Bridge '.hc-replace.lock'
 
@@ -52,23 +67,9 @@ function Assert-LaunchChain {
     foreach ($path in @($Collector,$Launcher,$Bat)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file missing: $path" }
     }
-    $vbs = Get-Content -LiteralPath $Launcher -Raw -Encoding Unicode
     $batText = Get-Content -LiteralPath $Bat -Raw
-    $expectedRun = 'shell.Run "cmd.exe /c ""' + $Bat + '""", 0, False'
-    $expectedDir = 'shell.CurrentDirectory = "' + $Bridge + '"'
-    $active = @($vbs -split '\r?\n' | ForEach-Object { $_.Trim().Trim([char]0xFEFF) } | Where-Object { $_ -and -not $_.StartsWith("'") })
-    $expectedLines = @('Option Explicit','Dim shell','Set shell = CreateObject("WScript.Shell")',$expectedDir,$expectedRun)
-    if (($active -join "\n") -cne ($expectedLines -join "\n")) { throw 'VBS content differs from verified launcher.' }
     $starts = @($batText -split '\r?\n' | Where-Object { $_ -match '^start\s' })
     if ($starts.Count -ne 1 -or $starts[0] -cne 'start "" /b "%PY%" "%~dp0hc_puller.py" --interval 10 --log') { throw 'BAT launch signature changed.' }
-    $runtime = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\pythonw.exe'
-    if (-not (Test-Path -LiteralPath $runtime -PathType Leaf)) { throw "Launcher runtime unavailable: $runtime" }
-    $expectedPy = 'set "PY=%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe"'
-    if (-not ($batText -split '\r?\n' -ccontains $expectedPy)) { throw 'BAT runtime differs from verified launcher.' }
-    if ($Rollback) {
-        if (-not (Test-Path -LiteralPath $Backup -PathType Leaf)) { throw 'Rollback backup missing.' }
-        if ((Get-FileHash -LiteralPath $Backup -Algorithm SHA256).Hash -ine $ExpectedBackupHash) { throw 'Rollback backup hash mismatch.' }
-    }
 }
 function Invoke-LogicTests {
     $fixture = [pscustomobject]@{Name='pythonw.exe';ProcessId=12345;CommandLine=('"C:\Python\pythonw.exe" "'+$Collector+'" --interval 10 --log');ExecutablePath='C:\Python\pythonw.exe'}
@@ -103,7 +104,6 @@ try {
     Write-Output "Verified unique HC PID: $($target.ProcessId)"
     if ($DryRun) {
         Write-Output "Would stop ONLY PID $($target.ProcessId) after rechecking its identity."
-        if ($Rollback) { Write-Output "Would preserve current hc_puller.py, then restore verified backup $Backup (backup unchanged)." }
         Write-Output "Would start ONCE: wscript.exe //B //NoLogo $Launcher"
         Write-Output "Would verify one NEW HC PID plus a NEW startup marker in $Log within 60 seconds."
         Write-Output 'DryRun complete. No stop, start, copy, lock or log write occurred.'
@@ -117,12 +117,6 @@ try {
     $beforeText = if (Test-Path -LiteralPath $Log) { [IO.File]::ReadAllText($Log,[Text.Encoding]::UTF8) } else { '' }
     $beforeMarkers = @([regex]::Matches($beforeText,'(?m)^===== 啟動 ([^\r\n]+) =====\r?$') | ForEach-Object {$_.Value})
     $startedAt = [DateTimeOffset]::Now
-    # Capture a non-overwriting safety copy before stopping, so backup failure leaves HC running.
-    if ($Rollback) {
-        $save = "$Collector.bak-before-rollback-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fffffff'))"
-        [IO.File]::Copy($Collector,$save,$false)
-        Write-Output "Preserved current collector: $save"
-    }
     Stop-Process -Id $target.ProcessId -ErrorAction Stop
     $stopped = $true
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -132,7 +126,6 @@ try {
         Start-Sleep -Milliseconds 250
     } while ($true)
     if (@(Find-HcProcess -Processes @(Read-Processes) -ScriptPath $Collector).Count -ne 0) { throw 'Another HC already exists; launcher not run.' }
-    if ($Rollback) { [IO.File]::Copy($Backup,$Collector,$true) }
     $null = Start-Process -FilePath "$env:WINDIR\System32\wscript.exe" -ArgumentList @('//B','//NoLogo', ('"'+$Launcher+'"')) -WindowStyle Hidden -PassThru -ErrorAction Stop
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
@@ -158,7 +151,7 @@ try {
     } while ($true)
 } catch {
     Write-Output "STOP: $($_.Exception.Message)"
-    if ($stopped) { Write-Output 'Old HC was stopped. Inspect this failure in an authorized window; do not blindly rerun or kill all Python.' }
+    if ($stopped) { Write-Output 'Old HC was stopped. Look at the reason above first; do not blindly rerun or kill all Python.' }
     throw
 } finally {
     if ($null -ne $lockStream) { $lockStream.Dispose() }

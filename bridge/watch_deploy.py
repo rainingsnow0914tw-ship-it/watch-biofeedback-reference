@@ -2,9 +2,14 @@
 # -*- coding: utf-8 -*-
 r"""watch_deploy.py —— 手錶一上線就立刻裝好、授權、啟動，全部一氣呵成
 
+為什麼要一氣呵成：
     手錶的無線偵錯**非常短命**。實測過連上之後不到十秒就掉，
+    以至於「先 connect、再 install」兩個指令中間那幾秒就足以失敗：
 
+        第 0 秒  ✅ 手錶已連上
+        第 7 秒  adb install → device not found
 
+    所以不能分兩步。這支把「等待 → 連線 → 安裝 → 授權 → 啟動」
     全部綁在一起，抓到連線的那一刻就把事情做完。
 
 用法：
@@ -12,12 +17,12 @@ r"""watch_deploy.py —— 手錶一上線就立刻裝好、授權、啟動，�
     python watch_deploy.py --apk <路徑>
     python watch_deploy.py --no-launch           # 只裝不啟動
 
+手錶那邊要做的（做完就可以走人）：
     手錶關藍牙 → 設定 → 開發人員選項 → ADB 偵錯 + 無線偵錯 都打開"""
 
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import subprocess
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
@@ -26,8 +31,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-ADB = Path(os.environ.get("LOCALAPPDATA", "")) / \
-    "Android" / "Sdk" / "platform-tools" / "adb.exe"
+import 裝置
+import utf8_output
+
+ADB = 裝置.ADB
 PKG = "com.example.watchbridge"
 DEFAULT_APK = (Path(__file__).resolve().parent.parent /
                "watch-app" / "wear" / "build" / "outputs" / "apk" / "debug" /
@@ -38,7 +45,7 @@ PERMS = ["android.permission.BODY_SENSORS",
 
 def adb(*args: str, timeout: int = 120) -> tuple[int, str]:
     try:
-        r = subprocess.run([str(ADB), *args], capture_output=True, text=True,
+        r = subprocess.run([ADB, *args], capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except Exception as e:
@@ -50,33 +57,12 @@ def stamp() -> str:
 
 
 def watch_serial() -> str | None:
-    """
-    已連上的手錶。
-
-    ⚠ 這個函式被我改壞過兩次，兩次原因相反，記在這裡免得再犯：
-
-    第一次（用 `line.split()[0]`）：
-        手錶有時以 `adb-XXXX (2)._adb-tls-connect._tcp` 這種**帶空格**的名字出現，
-        空白切割會切成 `adb-XXXX`，adb 回 device not found。
-
-    第二次（改用 `adb devices -l` + tab 切）：
-        `devices -l` 的欄位是**空白對齊，不是 tab**，
-        於是整行都被當成序號，adb 回
-        `unknown host service 'projectxulxx model:SM_R925F ...'`。
-
-    正解：用**不帶 -l** 的 `adb devices` —— 那個格式是
-        `<序號>	<狀態>`，tab 分隔，序號裡的空格才切不壞。
-    """
-    _, out = adb("devices")
-    for line in out.splitlines()[1:]:
-        if "	" not in line:
-            continue
-        serial, _, state = line.partition("	")
-        if state.strip() != "device":
-            continue
-        if "_adb-tls-connect" in serial:      # 手錶走無線偵錯，名字裡一定有這段
-            return serial.strip()
-    return None
+    """已連上的手錶。用型號認，不用序號的長相猜：
+    自動連上的錶，序號是一個名字；用下面 connect 連上的，序號是 IP:埠。"""
+    try:
+        return 裝置.找("watch")
+    except 裝置.裝置不見了:
+        return None
 
 
 def discover() -> list[str]:
@@ -120,7 +106,7 @@ def main() -> None:
         sys.exit(1)
 
     print(f"\n  APK　{apk.name}（{apk.stat().st_size/1_048_576:.1f} MB）")
-    print("  在等手錶。妳那邊：關藍牙 → 開發人員選項 → ADB 偵錯 + 無線偵錯\n")
+    print("  在等手錶。手錶上：關藍牙 → 開發人員選項 → ADB 偵錯 + 無線偵錯\n")
 
     start = time.time()
     while time.time() - start < args.timeout:
@@ -146,4 +132,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     main()

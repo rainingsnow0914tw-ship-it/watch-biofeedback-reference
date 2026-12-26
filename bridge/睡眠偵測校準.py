@@ -2,15 +2,19 @@
 # -*- coding: utf-8 -*-
 r"""睡眠偵測校準 —— 拿三星的判讀當標準答案，把我們自己的偵測器調到對得上。
 
+## 為什麼要有這支
+
+第一版的偵測器是「找安靜＋心率低的連續區塊」，跑出來好幾天全部判成「沒睡」。
+要是直接拿去提醒人，就會跟一個每天都有睡的人說「你好幾天沒睡了」。
 
 去量分佈才發現是自己的問題：
 
 ```
-第一版門檻 still_ratio ≥ 0.85  →  實測落在 p99.4，只有 0.6% 的分鐘符合
-改成量出來的 p90 (0.806)       →  還是全紅
+第一版門檻 still_ratio ≥ 0.85  →  一整天裡，符合的分鐘不到 1%
+改成照量到的分佈取 p90         →  還是全紅
 拆開單獨看才找到真兇：
-    只看『不動』     最長撐 9~34 分
-    只看『心率低』   最長撐 2~3 分   ← 真兇
+    只看『不動』     連續撐得到十幾、二十幾分鐘
+    只看『心率低』   連續撐不到 3 分鐘   ← 真兇
 ```
 
 **逐分鐘的心率中位數抖太兇**，撐不到 3 分鐘待在當日 p25 以下。
@@ -18,14 +22,24 @@ r"""睡眠偵測校準 —— 拿三星的判讀當標準答案，把我們自�
 
 ### 為什麼現在可以修了
 
+因為有標準答案了：接上 Health Connect 之後，
 拿得到三星自己判的睡眠段（含深眠／REM）。那就是標籤。
 
 > 🔴 **這支的方法論才是重點：不要猜門檻，要拿標籤把門檻搜出來。**
+> 這個專案裡憑感覺下的門檻，至少錯過四次
 > （心率空檔 4 分鐘、溫度空檔、溫度新鮮度、還有上面這個 0.85）。
 > 每一次的修法都一樣：**先量分佈，或者找標籤來搜。**
 
 ### 這支不取代三星，它是第二意見
 
+三星怎麼判的看不到，換一支手機也不一定同步得到。
+兩份獨立的判斷放在一起，才看得出「有一邊怪怪的」。
+
+### 時區
+
+三星的紀錄是 UTC，這裡換成**這台電腦**的時區（有夏令時間的地方也會照換）。
+錶的檔案寫的是錶當地的牆上時間，所以錶和電腦在同一個時區才對得上。
+帶著錶出國、電腦留在家裡的那幾天，這裡還沒有處理，算出來的分數不能當數。
 
 用法：
     python 睡眠偵測校準.py              # 網格搜尋 + 印出最好的參數
@@ -41,6 +55,7 @@ import sys
 from functools import lru_cache
 
 from hc_quality import ASLEEP_STAGES, sleep_evidence
+import utf8_output
 
 BASE = pathlib.Path(__file__).resolve().parent.parent / "生理資料"
 橋 = BASE / "手錶橋接"
@@ -48,27 +63,27 @@ BASE = pathlib.Path(__file__).resolve().parent.parent / "生理資料"
 
 # ── 標準答案：本機已備份的三星 Health Connect 睡眠 ───────────────
 
-LOCAL_TZ = datetime.timezone(datetime.timedelta(hours=8))
-
-
 def _時間(value: str) -> datetime.datetime:
     dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.astimezone(LOCAL_TZ)
+    return dt.astimezone()          # 不給時區＝用這台電腦的。以前寫死一個時區的時差，別的時區的人每一分鐘都對錯
 
 
 def _睡著分鐘(start: datetime.datetime, end: datetime.datetime) -> set[tuple[str, str]]:
-    """只算重疊至少 30 秒的本地分鐘；跨午夜要歸到正確日期。"""
+    """只算重疊至少 30 秒的本地分鐘；跨午夜要歸到正確日期。
+    每一分鐘各自換成當地時間：夏令時間切換的那一晚，前半夜和後半夜差一小時，不能從頭到尾用同一個時差。"""
     out: set[tuple[str, str]] = set()
     minute = start.replace(second=0, microsecond=0)
     while minute < end:
         next_minute = minute + datetime.timedelta(minutes=1)
         overlap = (min(end, next_minute) - max(start, minute)).total_seconds()
         if overlap >= 30:
-            out.add((minute.strftime("%Y-%m-%d"), minute.strftime("%H:%M")))
+            local = minute.astimezone()
+            out.add((local.strftime("%Y-%m-%d"), local.strftime("%H:%M")))
         minute = next_minute
     return out
+
 
 def 三星的答案(days: int) -> dict[str, set[str]]:
     """回 {日期: {HH:MM, ...}}；只用品質合格的三星實睡階段。
@@ -86,9 +101,8 @@ def 三星的答案(days: int) -> dict[str, set[str]]:
             except json.JSONDecodeError:
                 continue
     accepted, _ = sleep_evidence(records)
-    valid = {(s["start"].astimezone(LOCAL_TZ), s["end"].astimezone(LOCAL_TZ))
-             for s in accepted}
-    cutoff = datetime.datetime.now(LOCAL_TZ).date() - datetime.timedelta(days=days)
+    valid = {(s["start"], s["end"]) for s in accepted}      # 帶時區的時間比的是同一個時刻，不用先換成一樣的時區
+    cutoff = datetime.date.today() - datetime.timedelta(days=days)
     out: dict[str, set[str]] = {}
     seen_sessions = set()
     for record in records:
@@ -112,7 +126,7 @@ def 三星的答案(days: int) -> dict[str, set[str]]:
 
 @lru_cache(maxsize=90)
 def 每分鐘(day: str) -> dict[str, dict]:
-    """ """
+    """把一天的原始資料壓成「每分鐘一格」：這一分鐘動了多少、有沒有戴著、量到哪些心率。"""
     f = 橋 / f"{day}.jsonl"
     if not f.exists():
         return {}
@@ -243,10 +257,7 @@ def 合計分數(days: list[str], 答案: dict[str, set[str]],
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     days = 60
     if "--days" in sys.argv:
         days = int(sys.argv[sys.argv.index("--days") + 1])

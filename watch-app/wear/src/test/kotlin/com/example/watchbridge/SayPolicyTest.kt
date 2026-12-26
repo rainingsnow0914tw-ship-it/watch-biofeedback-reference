@@ -1,6 +1,6 @@
 package com.example.watchbridge
 
-/** Standalone offline test (11-06 code96)：叫床 wake 略過安靜／勿擾；其他訊息照舊。 */
+/** 離線測試（自帶 main，不用 JUnit）：要叫醒人的訊息略過安靜／勿擾；其他訊息照舊。 */
 object SayPolicyTest {
     @JvmStatic
     fun main(args: Array<String>) {
@@ -12,7 +12,7 @@ object SayPolicyTest {
         case("normal speak, app quiet -> text only") { check(!SayPolicy.shouldSpeak(true, false, true, false)) }
         case("normal speak, system DND/sleep -> text only") { check(!SayPolicy.shouldSpeak(true, false, false, true)) }
         case("speak=false stays silent") { check(!SayPolicy.shouldSpeak(false, false, false, false)) }
-        // 叫床：一律唸
+        // 叫醒：一律唸
         case("wake + system DND/sleep -> speak") { check(SayPolicy.shouldSpeak(true, true, false, true)) }
         case("wake + app quiet -> speak") { check(SayPolicy.shouldSpeak(true, true, true, false)) }
         case("wake + both quiet -> speak") { check(SayPolicy.shouldSpeak(true, true, true, true)) }

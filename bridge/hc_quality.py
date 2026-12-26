@@ -16,6 +16,8 @@ MIN_CAPTURE_RATIO = 0.70
 HEART_MIN_HOURS = 17
 HEART_MIN_SAMPLES_PER_HOUR = 3
 SLEEP_MIN_STAGE_COVERAGE = 0.95
+# Health Connect stage numbers: 1 awake, 2 asleep (no detail), 3 out of bed,
+# 4 light, 5 deep, 6 REM, 7 awake in bed.
 ASLEEP_STAGES = {2, 4, 5, 6}
 AWAKE_STAGES = {1, 3, 7}
 KNOWN_STAGES = ASLEEP_STAGES | AWAKE_STAGES

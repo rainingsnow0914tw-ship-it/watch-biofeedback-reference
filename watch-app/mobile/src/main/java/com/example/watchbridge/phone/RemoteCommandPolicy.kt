@@ -8,11 +8,11 @@ object RemoteCommandPolicy {
     enum class Route {
         RING,
         NOTIFY,
-        SAY,   // 2026-10-17：POST /say {text} → 轉給手錶唸出來
-        CONTEXT_CONFIG, // 2026-10-21：POST /context_config {home_prefix} → 家裡那段 IP
-        WATCH_DIAG,     // 2026-11-05：/watch_diag?cmd=… → 錶的遠端診斷（白名單見 diagCommand）
-        RELAY_CONFIG,   // 2026-10-19：POST /relay_config {url, token} → 出門版中轉站設定（電腦在家時寫進來）
-        HOME,           
+        SAY,            // POST /say {text} → 轉給手錶顯示或唸出來
+        CONTEXT_CONFIG, // POST /context_config {home_prefix} → 家裡那段 IP
+        WATCH_DIAG,     // /watch_diag?cmd=… → 錶的遠端診斷（白名單見 diagCommand）
+        RELAY_CONFIG,   // POST /relay_config {url, token} → 中轉站設定（電腦在家時寫進來）
+        HOME,           // POST /home {quiz, week…} → 手機畫面的題目與週解讀；回使用者的答案
         METHOD_NOT_ALLOWED,
         OTHER,
     }
@@ -36,7 +36,7 @@ object RemoteCommandPolicy {
 
     /** 錶診斷白名單：唯讀的 GET/POST 都行；會改東西的只收 POST。不在名單裡＝null（拒絕）。 */
     val DIAG_READ = setOf("status", "log")
-    val DIAG_ACTION = setOf("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   // 11-07 send_now：錶立刻送一輪
+    val DIAG_ACTION = setOf("restart_collector", "wifi_on", "wifi_off", "adb_on", "adb_keep_on", "adb_keep_off", "send_now", "call_start", "call_stop", "call_half", "call_full", "call_route_alarm", "call_route_comm")   // send_now：錶立刻送一輪
 
     fun diagCommand(method: String, target: String): String? {
         val query = target.substringAfter('?', "")
@@ -51,7 +51,7 @@ object RemoteCommandPolicy {
         }
     }
 
-    /** /say 送錶要不要包 JSON：只有「要唸、沒附加欄位」才送純文字（舊版錶相容）。11-06 加 wake。 */
+    /** /say 送錶要不要包 JSON：只有「要唸、沒附加欄位」才送純文字（舊版錶相容）。 */
     fun sayNeedsJson(speak: Boolean, buzz: String, ask: Boolean, wake: Boolean): Boolean =
         !speak || buzz.isNotBlank() || ask || wake
 

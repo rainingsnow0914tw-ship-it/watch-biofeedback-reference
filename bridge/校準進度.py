@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""**會。但前一句話更重要：這件事有期限，不是做一輩子。**
+r"""校準進度 —— 標記過的東西，還差多少才夠用。
 
-只會把那個沮喪放大。**所以要有一條進度條。**
+為什麼要有這支：
+    標記要累積一陣子才派得上用場，過程中卻看不出差別，做的人很容易半路放棄。
+    所以這支把進度畫出來，並且回答兩件事：每一種標到多少才夠，**哪幾種現在就不用再標**。
 
 ## 這支在算什麼
 
-夠了之後，那一項就**不必再標**了 —— 我自己認得出來。
+每一種標記，需要累積夠多**乾淨的樣本**，才看得出「這個人的 X 長什麼樣」。
+夠了之後，那一項就**不必再標**了。
 
 ```
 還在收集   → 請繼續標
@@ -17,68 +20,74 @@ r"""**會。但前一句話更重要：這件事有期限，不是做一輩子�
 ## ⚠ 兩個誠實的地方
 
 **一、樣本數不是全部，離散程度才是。**
+七個「起床」樣本，動作量從 10 散到 400（數字是編的）的話，七個等於零 ——
 所以這裡同時看 n 跟四分位距，兩個都要過。
 
+**二、有些東西永遠需要人講，不會畢業。**
 ```
+脫錶            感測器永遠分不出「脫下來」跟「戴著沒動」（實測有 76.6% 分不清）
 不舒服          這是警報要對照的**唯一**主觀真相，沒有替代品
+任何覺得怪的事   按鈕上沒有的格子，本來就只有本人知道
 ```
+**把這幾項標成「永久」不是偷懶，是誠實。**
 
 用法：
     python 校準進度.py"""
 
 from __future__ import annotations
 
-import glob
 import json
 import statistics
-import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from 覆蓋率 import classify
+from 覆蓋率 import classify, day_files
+import utf8_output
 
 HERE = Path(__file__).resolve().parent
 BIO = HERE.parent / "生理資料" / "手錶橋接"
+VOICE = HERE.parent / "生理資料" / "語音筆記"
 
 # 每一種要幾個樣本才算學得起來。
 # 依據：Fitbit 靜息心率用 30 天基線、Samsung 活力分數建議 7 天。
-
+# 這裡的單位是「事件次數」不是天數 —— 走路一天可能發生四次，生理期一個月才一次。
 TARGET = {
-
+    # 沒有「起床」「睡覺」：三星自己判得出來，見下面的 三星接手
     "exercise": 20, "buzz": 20,
     "medicine": 10, "period": 6,
 
-    #   第一版的目標數字是我沒查就寫的。
+    # ⚠ 下面兩個改過。第一版的目標數字是沒查就寫的，真的去看資料才發現：
     #
-
-
+    # ① 上廁所：**白天標了沒有用。** 白天上廁所就是走一分鐘，跟任何一次短走路在資料上一模一樣。
+    #    半夜的才有用：半夜起身，光看數據不知道原因（上廁所？惡夢？翻身？），
+    #    而夜裡起來幾次，本來就是看睡眠品質會問的事。
+    #    → 所以目標按「一晚一次」抓，而且只算 22:00~08:00 的。
     "toilet": 10,
 
-
-    #    而進食造成的心率上升文獻上是 5~15 bpm。
-
-
+    # ② 吃飯：**順口提到就好，不要變成每天的功課。**
+    #    人清醒時的心率本來就會上下晃，而進食造成的心率上升文獻上是 5~15 bpm，
+    #    餐後的變化被平常的起伏蓋過去，要看得出來需要非常多樣本。
+    #    ⚠ 但有一種情況很值錢：**吃完之後不舒服**。那時候的「剛吃過」是關鍵脈絡。
     "meal": 6,
 }
 
 # 只在這個時段內才算數的標籤。
-
+# 半夜的看得出意義，白天的分不出來 —— 分不出來就別浪費人的力氣。
 ONLY_AT_NIGHT = {"toilet": (22, 8)}
 
+# 🤖 已經不用按、改由三星判讀自動補上的。
 #
-
-
+# 「睡著的那一刻」跟「剛醒的那一刻」，是一個人最不可能去按按鈕的兩個時刻。
+# 需要人在那時候動手的設計，本身就不成立；戴錶的人年紀大、或不習慣操作手錶的時候更是。
 #
-
-
-#
-
+# 而三星健康自己就在判，還分得出深眠／REM。由我們自己的手機 app 讀回來
 # （`/sleep`，見 HealthConnect.kt），不再經過第三方。
 三星接手 = {
     "sleep": "三星判得出入睡時刻，還分得出深眠／REM",
     "wake":  "睡眠段的結束就是起床時刻",
 }
 
+# 永遠需要人講的，不設目標。
 FOREVER = {
     "off_wrist": "感測器永遠分不出「脫下來」跟「戴著沒動」",
     "unwell": "警報要對照的唯一主觀真相，沒有替代品",
@@ -106,8 +115,8 @@ def load_all() -> tuple[list[dict], set[str], int]:
     out: list[dict] = []
     valid_days: set[str] = set()
     total_days = 0
-    for f in sorted(glob.glob(str(BIO / "2026-*.jsonl"))):
-        day = Path(f).stem
+    for f in day_files(BIO):
+        day = f.stem
         total_days += 1
         day_rows: list[dict] = []
         with open(f, encoding="utf-8", errors="replace") as fh:
@@ -134,27 +143,23 @@ def bar(n: int, target: int, w: int = 18) -> str:
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     recs, valid_days, total_days = load_all()
     marks = [r for r in recs if r.get("type") == "mark"]
     mo = [r for r in recs if r.get("type") == "motion" and r.get("trust") is True]
 
-
+    # **語音也要算進來。**
+    #   語音只有內容、沒有標籤：不補這一層，用講的記一百次，進度條也不會動一格。
+    #   標籤由 聽懂她說什麼.py 給，而且只有真的讀過整句的才算數。
     #
-
-
-    #
-
+    #   ⚠ 從一句話裡讀出來的標籤可能讀錯，跟親手按的不一樣，
     #     所以分開數、輸出用 🎤 標出來。混在一起就再也分不開了。
     import 聽懂她說什麼
     events: list[tuple[datetime, str, str]] = [
         (T(m), (m.get("tag") or m.get("label") or "?"), "button") for m in marks
     ]
     voice_n = 0
-    for f in sorted(glob.glob(str(HERE.parent / "生理資料" / "語音筆記" / "2026-*.jsonl"))):
+    for f in day_files(VOICE):
         with open(f, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if not line.strip():
@@ -173,7 +178,7 @@ def main() -> None:
     src: dict[str, int] = defaultdict(int)
     skipped_daytime = 0
     for t, tag, how in events:
-
+        # 白天的上廁所不算（原因見 TARGET）
         if tag in ONLY_AT_NIGHT:
             lo, hi = ONLY_AT_NIGHT[tag]
             if not (t.hour >= lo or t.hour < hi):
@@ -185,11 +190,11 @@ def main() -> None:
             if how == "voice":
                 src[tag] += 1
 
-    print("═══ 校準進度：我還要多少樣本，才認得出「妳的 X」═══\n")
+    print("═══ 校準進度：還要多少樣本，才認得出「你的 X」═══\n")
     print(f"  有效日 {len(valid_days)}/{total_days}（只採完整日且有效資料 ≥70%；今天未完不計）\n")
     if voice_n:
         print(f"  （其中 {voice_n} 個是**從語音聽出來的**，用 🎤 標出來 —— "
-              "那是我猜的，不是妳按的。看到我認錯了跟我說。）\n")
+              "不是親手按的。標錯的話，去改 人工標記.json。）\n")
     done, doing = [], []
     for tag, target in TARGET.items():
         v = sorted(prof.get(tag, []))
@@ -220,20 +225,20 @@ def main() -> None:
                   + (f"　🎤{src[tag]}" if src.get(tag) else "")
                   + f"　動作量中位 {v[len(v)//2]:.0f}")
 
-    print("\n  ⊙ 這幾項**永遠**要妳講（不會畢業）")
+    print("\n  ⊙ 這幾項**永遠**要你講（不會畢業）")
     for tag, why in FOREVER.items():
         n = len(prof.get(tag, []))
         print(f"  {NAME.get(tag, tag):5s} 有效日可用 {n:3d} 次（其他日原始標記保留）　—— {why}")
 
-    print(f"{chr(10)}  🤖 這幾種**已經不用妳按了**（三星自己判，08-30 起）")
+    print(f"{chr(10)}  🤖 這幾種**已經不用按了**（三星自己判得出來）")
     for tag, why in 三星接手.items():
         n = len(prof.get(tag, []))
         print(f"  {NAME.get(tag, tag):5s} 有效日可用 {n:3d} 次（不代表歷史總次數）　—— {why}")
-    print("     （睡著跟剛醒，是最按不到按鈕的兩個時刻。要妳按是設計錯了，不是妳忘記。）")
-    print("\n  ⊘ 這幾種**不用記**（記了我也學不到東西）")
+    print("     （睡著跟剛醒，是最按不到按鈕的兩個時刻，本來就不該靠人按。）")
+    print("\n  ⊘ 這幾種**不用記**（記了也學不到東西）")
     print("    白天上廁所　—— 走一分鐘，跟任何短走路一模一樣，一天還好幾次")
-    print("    戴上手錶　　—— 脈搏回來我就知道了")
-    print("    充電　　　　—— 電路上的物理事實，我 100% 分得出來")
+    print("    戴上手錶　　—— 脈搏回來就知道了")
+    print("    充電　　　　—— 電路上的物理事實，100% 分得出來")
     if skipped_daytime:
         print(f"    （已經略過 {skipped_daytime} 個白天的上廁所記錄）")
 
@@ -249,8 +254,7 @@ def main() -> None:
         left = (tg - tn) / rate if rate else 0
         print(f"  照目前速度（{days} 天 {tn} 個有效樣本，每天 {rate:.1f} 個），"
               f"**還要約 {left:.0f} 天**")
-        print("  ⚠ 但那是照『目前』的速度算的 —— 她說要開始標所有事，")
-        print("    真的標起來會快很多。這個數字每天會自己往下修。")
+        print("  ⚠ 這是照『目前』的速度算的，多標一點，它自己會往下掉。")
 
 
 if __name__ == "__main__":

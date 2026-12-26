@@ -6,6 +6,8 @@ The watch is only the handset; the phone does the realtime voice session (OpenAI
 
 對著錶講、錶上直接聽到回答、可以隨時插話。錶只當話筒；手機負責即時語音；記憶和動手的事照舊在你家電腦那個腦。
 
+**要先有的東西**：手錶 App 1.41.x、手機 App 0.66.x，和電腦做好、送進手機的通行證（怎麼做、怎麼送，十幾行程式在 [`realtime-voice.md`](realtime-voice.md)）。沒有通行證，一打就會說「通行證用完了」。通話的聲音會送到 OpenAI；設了中轉站的話，整條聲音也會經過它（[`SECURITY.md`](SECURITY.md)）。
+
 ```
 your voice → watch mic →(Bluetooth)→ phone →(internet)→ OpenAI Realtime
 the answer ← watch speaker ←(Bluetooth)← phone ←(internet)←
@@ -42,49 +44,102 @@ the answer ← watch speaker ←(Bluetooth)← phone ←(internet)←
   screen during a call reads as "it hung up".
 - **It ends** on the red button, after the pass's `max_min` (20 min), after 3 minutes of silence, or when Bluetooth drops.
 
-## What we measured (one person, one watch, 2026-12-09)
+## What we measured (one person, one watch, one call)
 
 A 4 min 23 s real conversation, 13 turns, including a time lookup, a weather lookup and a web search:
 
 - end of speech → answer starts in the speaker: 1.7–2.4 s (0.5 s of that is server VAD waiting for silence)
 - Bluetooth did not drop; 9 short playback underruns
 - watch battery: about 116 mA average with the screen on and the animation running
-- tokens: 393 k in (388 k cached), 4.6 k out — roughly US$0.10–0.13 per minute at the list price that day.
-  The first turns of a call are the expensive ones (the memory pack is not cached yet).
+- tokens: 393 k in (388 k cached), 4.6 k out — roughly US$0.10–0.13 per minute at the list price when it was measured;
+  check the current one. The first turns of a call are the expensive ones (the memory pack is not cached yet).
 
 ## The network detour (only if you need it)
 
 If the phone cannot reach `api.openai.com` directly from where you are (see the region note in `realtime-voice.md`),
 the phone sends the WebSocket through your own relay when one is configured (`/rt/ws`, with the pass in `X-RT-Key`);
-otherwise it connects straight to OpenAI. The relay is a dumb pipe: it holds no API key and stores nothing.
-A minimal Flask version:
+otherwise it connects straight to OpenAI. The relay is not part of this repo.
+
+**Read this before you configure one.** The moment the phone knows about a relay it also starts posting body data,
+the app in use and your location to it every five minutes, whether or not you ever place a call (the last two only if
+you granted those permissions). There is no separate switch for that yet: see [`SECURITY.md`](SECURITY.md). And the
+phone keeps knocking on three more routes, so a relay that only has `/rt/ws` makes it retry forever.
+
+**先看完再設定。** 手機一知道有中轉站，就算你一通電話都沒打，也會開始每 5 分鐘把身體現況、正在用的 App 和位置送上去（後兩樣要給過權限才有），目前沒有單獨的開關（[`SECURITY.md`](SECURITY.md)）。另外它還會一直敲另外三道門，只做 `/rt/ws` 的話，手機會不停重試。
+
+This one is enough for calls and nothing else. It answers those three routes, keeps nothing, and holds no API key:
 
 ```python
-from flask_sock import Sock                      # flask-sock + websockets
+# relay.py — pip install flask flask-sock websockets
+import contextlib, hmac, os, threading, time, urllib.request
+from flask import Flask, jsonify, request
+from flask_sock import Sock
 from websockets.sync.client import connect
+
+TOKEN = os.environ["RELAY_TOKEN"]                                  # 16+ characters, the same one you give the phone
+CALLS_WS = "wss://api.openai.com/v1/realtime?model="               # calls from the watch
+CALLS_SDP = "https://api.openai.com/v1/realtime/calls"             # the phone's own talk button (handshake only)
+app = Flask(__name__)
 sock = Sock(app)
+
+def allowed():
+    return hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {TOKEN}".encode())
+
+@app.post("/body")
+@app.post("/said")
+def accept_and_forget():
+    return jsonify(ok=True) if allowed() else ("", 401)
+
+@app.get("/say")
+def nothing_to_say():
+    return jsonify(lines=[], now=int(time.time() * 1000)) if allowed() else ("", 401)
+
+@app.post("/rt/sdp")
+def rt_sdp():
+    j = request.get_json(silent=True) or {}
+    sdp, key = str(j.get("sdp", "")), str(j.get("key", ""))
+    if not allowed() or not sdp.startswith("v=") or not key.startswith("ek_"):
+        return "", 401
+    up = urllib.request.Request(CALLS_SDP, sdp.encode(), {"Authorization": f"Bearer {key}", "Content-Type": "application/sdp"})
+    with urllib.request.urlopen(up, timeout=20) as r:
+        return jsonify(sdp=r.read().decode())
 
 @sock.route("/rt/ws")
 def rt_ws(ws):
     key = request.headers.get("X-RT-Key", "")
-    if request.headers.get("Authorization") != f"Bearer {RELAY_TOKEN}" or not key.startswith("ek_"):
+    if not allowed() or not key.startswith("ek_"):
         ws.close(1008); return
-    up = connect("wss://api.openai.com/v1/realtime?model=" + request.args.get("model", ""),
-                 additional_headers={"Authorization": f"Bearer {key}"}, max_size=None)
+    up = connect(CALLS_WS + request.args.get("model", ""), additional_headers={"Authorization": f"Bearer {key}"}, max_size=None)
     def down():
-        for m in up: ws.send(m)
-        ws.close()
+        with contextlib.suppress(Exception):                       # whoever hangs up first ends it, no error to report
+            for m in up: ws.send(m)
+        with contextlib.suppress(Exception):
+            ws.close()
     threading.Thread(target=down, daemon=True).start()
-    while True:
-        m = ws.receive(timeout=30)
-        if m is None:
-            if not ws.connected: break
-            continue
-        up.send(m)
-    up.close()
+    try:
+        while ws.connected:
+            m = ws.receive(timeout=30)                             # None = nothing for 30 s, keep waiting
+            if m is not None: up.send(m)
+    finally:
+        up.close()
 ```
 
-On Cloud Run, raise the request timeout (the default cuts the call off) and run gunicorn with threads.
+- Run it with threads and no worker timeout: `gunicorn -b :$PORT --threads 8 --timeout 0 relay:app`. On Cloud Run also
+  raise the request timeout (`--timeout=3600`); the default cuts every call off after five minutes.
+- `/said` throws away what you say to the watch while you are out, so away from home nobody will answer. At home the PC
+  still reads it from the phone.
+- Without `/rt/turn` the transcript simply waits on the phone until the next `/home`. Without `/rt/tool` the look-ups fail
+  and the voice says so.
+- Tested against a stand-in for OpenAI on one machine. It has not been deployed as written here; the author's own relay
+  is a larger one.
+
+Then tell the phone once, from the PC, while both are on the same Wi-Fi:
+
+```python
+import sys; sys.path.insert(0, "bridge")
+import call_phone
+call_phone.send("/relay_config", {"url": "https://your-relay.example", "token": "the same RELAY_TOKEN"})
+```
 
 ## Starting a call
 
@@ -130,6 +185,15 @@ rotation — no code change.
 
 ## Not done yet
 
+- The program that puts passes on the phone and the relay server are not in this repo. The first one is a dozen lines, in
+  [`realtime-voice.md`](realtime-voice.md).
+- **The first words can come late, or not at all if they are short.** `AudioTrack` waits until its whole buffer is full
+  before it starts, and ours holds 3 seconds. Setting `setStartThresholdInFrames()` to about 60 ms of audio (Android 12+)
+  fixed it on the author's own build (about 0.2 s to the first sound); the public `Call.kt` does not have it yet.
+- A reminder card that arrives during a call talks over it and covers the hang-up button.
+- If you hang up while it is still connecting, the phone side can stay connected until the 3-minute silence limit.
+- The voice model cannot count seconds or keep a rhythm. If you want it to count along, let the program keep the time
+  and feed it one line every ten seconds.
 - The PC side does not choose a pet yet (so it is one per day).
 - The voice model cannot hang up by itself.
 - Only tested on a Galaxy Watch Ultra 2 with one phone.

@@ -30,17 +30,32 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-
+/**
+ * 手機情境。錶看的是身體；手機看的是**人在哪、在幹嘛**。全部不用輪詢：
+ *   ① 在家／出門 —— 手機連著已知的 Wi-Fi（自己的 IPv4 落在設定的網段）就算在。
+ *      不用 SSID：Android 10 之後讀 SSID 要定位權限＋定位開著。而且手機常駐 VPN 的話，「預設網路」會是 VPN，
+ *      所以直接找 **Wi-Fi 傳輸層**那條網路的位址（VPN 疊在上面不影響）。
+ *   ② 螢幕亮／暗、解鎖 —— 系統廣播。配「錶很靜」一起看：錶靜＋螢幕亮＝躺著滑手機，不是睡著。
+ *   ③ 電量、充電 —— 系統廣播＋黏性 intent。
+ *   ④ 活動辨識（靜止／走路／跑步／車上／騎車）—— Google 的 ActivityTransition API，只在轉換時叫醒一次。
+ *      要執行期權限 ACTIVITY_RECOGNITION；沒權限就安靜跳過，看門狗每 15 分鐘再試。
+ *   ⑤ 正在用哪個 App、用了多久 —— 見下面 ⑤ 那一段。
+ *
+ * 每一次**狀態改變**才寫一行到 filesDir/手機情境/<日期>.jsonl；另外搭看門狗的鬧鐘補一筆 tick（電量的時間線靠這個）。
+ * 電腦端用 GET /context?d=<日期> 拉回去。
+ */
 object PhoneContext {
     private const val TAG = "WatchBridgePhone"
     const val DIR = "手機情境"
     private const val PREF = "context"
-    private const val DEFAULT_HOME_PREFIX = "192.168.0.,192.168.1."   
+    // 已知地點的網段，逗號分開可以多組，第一組當作「家」。這兩組只是最常見的路由器預設值，
+    // 不一樣的話，電腦可用 POST /context_config {home_prefix} 改 —— 沒改對，手機會一直以為人在外面。
+    private const val DEFAULT_HOME_PREFIX = "192.168.0.,192.168.1."
 
     @Volatile private var started = false
     @Volatile private var wifiIp: String? = null     // Wi-Fi 那條網路目前的 IPv4（沒連就 null）
     @Volatile private var lastHome: Boolean? = null
-    /** 現在是不是「離開已知地點」狀態（11-08 給出門沒帶錶做確認用）。 */
+    /** 現在是不是「離開已知地點」狀態（出門沒帶錶那支做確認用）。 */
     fun awayNow(): Boolean = lastHome == false
     @Volatile private var lastScreen: Boolean? = null
     @Volatile private var lastCharging: Boolean? = null
@@ -78,7 +93,7 @@ object PhoneContext {
                     else -> return
                 }
                 record(app, kind)
-                runCatching { PhoneSpot.onEvent(app, kind) }   // 11-08 code26：亮滅屏、解鎖時看一眼手機在哪
+                runCatching { PhoneSpot.onEvent(app, kind) }   // 亮滅屏、解鎖時看一眼手機在哪
             }
         }
         runCatching {
@@ -102,7 +117,7 @@ object PhoneContext {
         lastHome = isHome(app); lastScreen = screenOn(app); lastCharging = charging(app)
         startActivity(app)   // ④ 有權限才會真的註冊
         record(app, "start")
-        runCatching { PhoneSpot.start(app) }   // 11-08 code26 ④⑨ 手機在哪（只在事件時取樣 2.5 秒）
+        runCatching { PhoneSpot.start(app) }   // 手機在哪（只在事件時取樣 2.5 秒）
         Log.i(TAG, "情境偵測開了：home=$lastHome screen=$lastScreen charging=$lastCharging ip=$wifiIp")
     }
 
@@ -114,7 +129,7 @@ object PhoneContext {
             val wasHome = lastHome
             lastHome = home
             record(ctx, if (home) "home" else "away")
-            if (wasHome == true && !home) WatchLeftBehind.onLeftKnownPlace(ctx)   
+            if (wasHome == true && !home) WatchLeftBehind.onLeftKnownPlace(ctx)   // 剛離開已知地點 → 看錶有沒有帶
         } else record(ctx, "wifi")
     }
 
@@ -127,10 +142,10 @@ object PhoneContext {
             c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }?.let { ipv4Of(cm.getLinkProperties(it)) }
 
-    
-    
+    /** Wi-Fi 那條網路目前的 IPv4（出門前提醒用它判斷人在哪個已知地點）。 */
     fun currentIp(): String? = wifiIp
 
+    /** 落在任何一組已知網段就算「在」。常待的地方不只一個時，逗號分開多寫幾組。 */
     fun isHome(ctx: Context): Boolean {
         val ip = wifiIp ?: return false
         return homePrefix(ctx).split(",").map { it.trim() }.filter { it.isNotEmpty() }.any { ip.startsWith(it) }
@@ -157,13 +172,13 @@ object PhoneContext {
         .put("charging", charging(ctx))
         .put("activity", activity ?: JSONObject.NULL)
         .put("activity_on", activityRegistered)
-        .put("spot", PhoneSpot.last.name.lowercase())                                       // 11-08 code26 手機在哪
+        .put("spot", PhoneSpot.last.name.lowercase())                                       // 手機在哪
         .put("spot_age_s", if (PhoneSpot.lastAt == 0L) -1 else (System.currentTimeMillis() - PhoneSpot.lastAt) / 1000)
-        .also { putUsage(ctx, it) }                                                         
+        .also { putUsage(ctx, it) }                                                         // 正在用哪個 App
 
-    
-    
-    
+    // ── ⑤ 正在用哪個 App、用了多久 ────────────────────────────────
+    // 只記「哪個 App、幾分鐘」，不讀內容。這是特殊權限，要使用者本人在
+    // 設定 → 應用程式 → 特殊存取權 → 使用情況資料存取 開給這支 App；沒開就只回 usage_access=false，其他照常。
     fun hasUsageAccess(ctx: Context): Boolean = runCatching {
         val ops = ctx.getSystemService(AppOpsManager::class.java)
         ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName) == AppOpsManager.MODE_ALLOWED
@@ -232,7 +247,7 @@ object PhoneContext {
         if (lastScreen != null && s != lastScreen) record(ctx, if (s) "screen_on" else "screen_off", JSONObject().put("missed", true))
         if (lastCharging != null && c != lastCharging) record(ctx, if (c) "charge_on" else "charge_off", JSONObject().put("missed", true))
         runCatching { ctx.getSystemService(ConnectivityManager::class.java) }.getOrNull()?.let { onWifi(ctx, currentWifiIp(it)) }
-        if (!activityRegistered) startActivity(ctx)   
+        if (!activityRegistered) startActivity(ctx)   // 後來才給權限的話，15 分鐘內自動接上
         record(ctx, "tick")
         runCatching { PhoneSpot.onEvent(ctx, "tick") }
     }
@@ -285,7 +300,7 @@ object PhoneContext {
         activity = next
         record(ctx, "activity", JSONObject().put("state", next ?: JSONObject.NULL).put("transition", if (enter) "enter" else "exit").put("what", name))
         runCatching { PhoneSpot.onEvent(ctx, "activity") }
-        if (enter && name == "walking" && lastHome == true) WatchLeftBehind.onWalkingAtHome(ctx)   // 12-07 code55：在家開始走路 → 看錶藍牙會不會斷
+        if (enter && name == "walking" && lastHome == true) WatchLeftBehind.onWalkingAtHome(ctx)   // 在家開始走路 → 看錶的藍牙會不會斷
     }
 
     @Synchronized

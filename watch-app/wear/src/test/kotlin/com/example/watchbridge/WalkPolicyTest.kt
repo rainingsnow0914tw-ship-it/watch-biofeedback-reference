@@ -1,6 +1,6 @@
 package com.example.watchbridge
 
-
+/** 離線測試（自帶 main，不用 JUnit）：走路判斷、計步器停擺、忘了帶手機。動作量的數字是編的，離門檻近的特地各留幾個。 */
 object WalkPolicyTest {
     @JvmStatic
     fun main(args: Array<String>) {
@@ -8,17 +8,21 @@ object WalkPolicyTest {
         fun case(name: String, block: () -> Unit) { total++; block(); passed++; println("PASS $name") }
         val M = 60_000L
 
-        // 走路的一分鐘（11-08 實測值）
-        case("00:50 walking home 701/0.053 -> walking") { check(WalkPolicy.isWalkingMinute(701.0, 0.053)) }
-        case("00:57 walking 471/0.156 -> walking") { check(WalkPolicy.isWalkingMinute(471.0, 0.156)) }
-        case("00:40 sitting 17/0.881 -> not") { check(!WalkPolicy.isWalkingMinute(17.0, 0.881)) }
-        case("00:43 shuffling 259/0.322 -> not") { check(!WalkPolicy.isWalkingMinute(259.0, 0.322)) }
+        // 走路的一分鐘（動作量／靜止比例）
+        case("walking 620/0.06 -> walking") { check(WalkPolicy.isWalkingMinute(620.0, 0.06)) }
+        case("slow walk 410/0.24 -> walking") { check(WalkPolicy.isWalkingMinute(410.0, 0.24)) }
+        case("just under / just over the line -> not") { check(!WalkPolicy.isWalkingMinute(399.0, 0.10)); check(!WalkPolicy.isWalkingMinute(500.0, 0.26)) }
+        case("sitting 30/0.85 -> not") { check(!WalkPolicy.isWalkingMinute(30.0, 0.85)) }
+        case("shuffling 300/0.20 -> not (only the activity is too low)") { check(!WalkPolicy.isWalkingMinute(300.0, 0.20)) }
         case("big arm move but mostly still 600/0.6 -> not") { check(!WalkPolicy.isWalkingMinute(600.0, 0.6)) }
         case("NaN -> not") { check(!WalkPolicy.isWalkingMinute(Double.NaN, 0.1)); check(!WalkPolicy.isWalkingMinute(500.0, Double.NaN)) }
-        case("11-08 00:49-01:00 replay: 12 walking minutes in a row") {
-            val acts = listOf(557, 701, 587, 522, 607, 540, 662, 615, 471, 452, 609, 542)
-            val stills = listOf(0.044, 0.053, 0.056, 0.061, 0.049, 0.188, 0.035, 0.054, 0.156, 0.135, 0.041, 0.057)
-            check(acts.zip(stills).all { (a, s) -> WalkPolicy.isWalkingMinute(a.toDouble(), s) })
+        case("a 12-minute walk: every minute counts, so a dead step counter shows up") {
+            val acts = listOf(480, 620, 550, 700, 430, 590, 660, 510, 460, 640, 570, 410)
+            val stills = listOf(0.10, 0.05, 0.08, 0.03, 0.20, 0.07, 0.04, 0.12, 0.18, 0.06, 0.09, 0.24)
+            var streak = 0
+            for ((a, s) in acts.zip(stills)) streak = if (WalkPolicy.isWalkingMinute(a.toDouble(), s)) streak + 1 else 0
+            check(streak == 12) { "streak=$streak" }
+            check(WalkPolicy.isStepStall(streak, 0, true, true))
         }
 
         // ① 計步器停擺

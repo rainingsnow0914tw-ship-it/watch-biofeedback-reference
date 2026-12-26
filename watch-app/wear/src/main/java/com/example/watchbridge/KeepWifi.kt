@@ -14,7 +14,14 @@ import android.util.Log
 import android.view.Gravity
 import android.widget.TextView
 
-
+/**
+ * 📶 保持 Wi-Fi：一個開關，讓錶的 Wi-Fi 一直開著。
+ *
+ * 為什麼需要：錶只要用藍牙連著手機，就會把 Wi-Fi 關掉省電，無線偵錯跟著斷；設定裡也沒有「Wi-Fi 一律開啟」可以選。
+ * Wear OS 給 App 的正式做法是 requestNetwork(TRANSPORT_WIFI)：有 App 說它需要 Wi-Fi，系統就把它開著。
+ * 為什麼是開關、不是限時：限時的話，剛接好就又要重來。開著會比較耗電，所以做成隨時能關。
+ * minutes=0＝沒有時限。行程靠 CollectorService 這個前景服務活著，所以狀態放在 object 裡。
+ */
 object WifiKeeper {
     private const val TAG = "WifiKeeper"
     private val h = Handler(Looper.getMainLooper())
@@ -42,11 +49,11 @@ object WifiKeeper {
         Log.i(TAG, if (minutes > 0) "保持 Wi-Fi $minutes 分鐘" else "保持 Wi-Fi：開著，直到再點一次")
     }
 
-    /** 11-06 診斷用：保持Wi-Fi 最近一次真的拿到／掉了 Wi-Fi 的時間（0＝這次開機還沒有過）。 */
+    /** 診斷用：最近一次真的拿到／掉了 Wi-Fi 的時間（0＝這次行程起來之後還沒有過）。 */
     @Volatile var gotAt = 0L
     @Volatile var lostAt = 0L
 
-    
+    /** 語音辨識連不上網、而藍牙這條路還在時用：暫時放掉 Wi-Fi，讓系統改走藍牙；過 ms 毫秒，如果開關還是開著就接回來。記住的設定不動。 */
     fun pauseForBluetooth(ctx: Context, ms: Long) {
         if (!holding) return
         release(ctx)
@@ -54,10 +61,10 @@ object WifiKeeper {
         h.postDelayed({ if (remembered(ctx) && !holding) hold(ctx, 0) }, ms)
     }
 
-    // ── 11-05 code92 記住狀態（以前裝新版就被重設成關）──
+    // ── 記住開關狀態（不記的話，裝新版、行程重來就會變回關）──
     private const val PREFS = "keep_wifi"
     fun remembered(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", false)
-    
+    /** 有人明確切換時才記住；hold() 內部先 release 的那一下不算。 */
     fun setOn(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("on", on).apply()
         if (on) hold(ctx, 0) else release(ctx)
@@ -73,7 +80,15 @@ object WifiKeeper {
     }
 }
 
-
+/**
+ * 🔧 無線偵錯守門員。
+ *
+ * 為什麼需要：Android 只要 Wi-Fi 斷一下，就會把無線偵錯關成 0，而且不會通知任何人 —— 電腦那邊只看得到「連不上」。
+ * 每分鐘看一次：想要常開＋「保持 Wi-Fi」開著＋錶有 Wi-Fi＋開關被關成 0 → 寫回 1。
+ * 只碰 adb_wifi_enabled 這一個設定、只會寫 1。沒有給 WRITE_SECURE_SETTINGS（要用 adb 給一次）就什麼都不做。
+ * 「保持 Wi-Fi」關著時不自動做：耗電，而且無線偵錯開著就是開著一扇門。診斷指令 adb_on 可以手動開一次。
+ * ⚠ 不開發的時候請下 adb_keep_off，再到設定裡把無線偵錯關掉。
+ */
 object AdbKeeper {
     private const val TAG = "AdbKeeper"
     private const val PREFS = "adb_keep"
@@ -89,16 +104,16 @@ object AdbKeeper {
     var lastFix = 0L; private set
     var fixes = 0; private set
 
-    
-    // 充電時系統本來就讓 Wi-Fi 開著（WifiStuckPolicy 註解：Mediator ON_CHARGING），卡住是因為 Wi-Fi 一閃，系統就把無線偵錯關成 0，
-    
-    // 新網路一律不碰，不會在旅館跳允許提示。不 requestNetwork，所以拿起來沒有東西要放。adb_keep_off（wanted=false）照樣全部停掉。
+    // ── 放在充電座上「只修復、不新開」──
+    // 充電時系統本來就讓 Wi-Fi 開著（見 WifiStuckPolicy），卡住是因為 Wi-Fi 一閃，系統就把無線偵錯關成 0，
+    // 而守門員原本只在「保持 Wi-Fi」開著時才寫回。現在充電時也寫回，但只限「這次充電、這個網路上看過它開著」＝本來就允許過的網路；
+    // 新網路一律不碰，不會在陌生的地方跳出允許提示。不 requestNetwork，所以錶拿起來時沒有東西要放掉。adb_keep_off（wanted=false）照樣全部停掉。
     @Volatile var seenOnKey: String? = null; private set
     fun plugged(ctx: Context): Boolean = runCatching {
         val i = ctx.applicationContext.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
         (i?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
     }.getOrDefault(false)
-    /** 目前 Wi-Fi 的網段（IPv4 前三段，例如 192.168.0）；沒有 Wi-Fi 回 null。不需要定位權限。 */
+    /** 目前 Wi-Fi 的網段（IPv4 前三段，例如 192.0.2）；沒有 Wi-Fi 回 null。不需要定位權限。 */
     fun wifiKey(ctx: Context): String? = runCatching {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         val n = cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
@@ -133,7 +148,7 @@ object AdbKeeper {
 }
 
 /**
- * 🔌 12-02 充電時只修復無線偵錯的判斷（純函式）。
+ * 🔌 充電時只修復無線偵錯的判斷（純函式，離線測試在 ChargeAdbPolicyTest）。
  * nextSeen：插著電時，看到開著（state==1）就記住這個網段；拔掉就忘掉（下次充電重新看）。
  * mayRestore：手動或保持Wi-Fi 照舊；否則只有插著電、而且目前網段＝這次充電看過開著的網段才寫回。
  */

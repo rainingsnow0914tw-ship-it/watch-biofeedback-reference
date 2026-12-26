@@ -9,6 +9,7 @@ or clinical conclusions.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -97,6 +98,35 @@ def classify(recs: list[dict], day: str, now: datetime | None = None) -> dict:
         "quality": quality,
         "states": states,
     }
+
+
+def is_day(text: str) -> bool:
+    """是不是一個完整的日期（YYYY-MM-DD）。"""
+    try:
+        return date.fromisoformat(text).isoformat() == text
+    except ValueError:
+        return False
+
+
+def day_files(folder: Path) -> list[Path]:
+    """資料夾裡「一天一檔」的紀錄，照日期排好。
+
+    不寫死年份：檔名樣式寫成 2026-*.jsonl 的話，隔年元旦起新的檔一個都對不到，
+    而且不會報錯，只會說沒有資料。
+    名字後面還有別的字的不收（手機會把第二支錶的資料存成「日期_型號」）：收進來同一天會算兩次。"""
+    return sorted(p for p in folder.glob("*.jsonl") if is_day(p.stem))
+
+
+def day_args(argv: list[str]) -> list[str]:
+    """指令列裡的日期。長得像日期卻寫錯的當場講清楚：默默換成今天的話，
+    拿到的是一份看起來很正常、日期卻不對的報告。"""
+    days = []
+    for a in argv:
+        if re.match(r"\d{4}-\d", a):
+            if not is_day(a):
+                raise SystemExit(f"日期要寫成 2026-01-05 這種格式，看不懂「{a}」")
+            days.append(a)
+    return days
 
 
 def load_records(path: Path) -> list[dict]:

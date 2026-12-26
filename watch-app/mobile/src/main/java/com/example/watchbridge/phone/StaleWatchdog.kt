@@ -13,7 +13,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-
+/**
+ * 看門狗：手錶的資料停了就講出來。
+ *
+ * 為什麼寫在手機、不寫在電腦：不是每個家裡都有常開的電腦。手機才是「一直開著、一直在人身邊」的東西。
+ *
+ * 為什麼用 AlarmManager，不用服務裡的計時器：計時器跟著服務一起死，而**服務死掉正是要偵測的情況之一**。
+ *   AlarmManager 的鬧鐘由系統保管，App 行程沒了照樣會響，響的時候還會把 App 叫起來。
+ *   用 setAndAllowWhileIdle 不用 setExact：後者要使用者另外開權限，而這裡早幾分鐘晚幾分鐘無所謂。
+ *   ⚠ 休眠（Doze）底下，系統大約九分鐘才准響一次，所以實際間隔會比設定值長。
+ *
+ * 它**不是**醫療警報。資料停了代表的是「不知道」，**不是**「沒事」、也不是「出事了」，通知的文字必須把這件事講清楚。
+ *
+ * 每次檢查都留一行到 watchdog.log（看到什麼、做了什麼），電腦端用 GET /watchdog 讀 ——
+ * 沒有這個，就只能「相信它有在跑」，而不是「知道它有在跑」。
+ */
 class StaleWatchdog : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -44,8 +58,8 @@ class StaleWatchdog : BroadcastReceiver() {
     private fun check(ctx: Context) {
         val dir = File(ctx.filesDir, "手錶資料")
         val now = System.currentTimeMillis()
-        runCatching { PhoneContext.tick(ctx) }   // 2026-10-21 情境：每 15 分鐘補一筆電量／校正
-        runCatching { DepartureReminder.check(ctx) }   // 11-08 code26：平常出門前 10 分鐘，錶還在充電就提醒
+        runCatching { PhoneContext.tick(ctx) }   // 情境：每 15 分鐘補一筆電量／校正
+        runCatching { DepartureReminder.check(ctx) }   // 平常出門前 10 分鐘，錶還在充電就提醒
 
         // 用「檔案最後修改時間」不用「檔案裡最後一筆的時間戳」：
         //   我們要偵測的是**傳輸管線**有沒有在動，不是身體資料新不新。
@@ -56,12 +70,10 @@ class StaleWatchdog : BroadcastReceiver() {
 
         val ageMin = if (newest == null) -1L else (now - newest.lastModified()) / 60_000
 
-        // ⚠ 2026-08-16 加的閘門：手錶還連著的話，送達延遲不算異常。
+        // ⚠ 閘門：手錶還連著的話，送達延遲不算異常。
         //
-        //   當天實測：藍牙送達會成批延遲，正常情況最久到 62 分鐘 ——
-        //   而舊版 25 分鐘就叫、60 分鐘就大聲叫。
-        
-        //   實際上手錶一整天收了 97,432 筆、一筆都沒掉。
+        //   藍牙送達會成批延遲，實測正常情況最久到 62 分鐘；而舊版 25 分鐘就叫、60 分鐘就大聲叫，
+        //   **結果是它整天為了正常現象在叫** —— 其實手錶一整天收了將近十萬筆、一筆都沒掉。
         //
         //   誤報會殺死整個系統：叫幾次以後人就不理它了。
         //   而這個系統的價值**完全建立在「它叫的時候是真的」**。
@@ -81,9 +93,9 @@ class StaleWatchdog : BroadcastReceiver() {
         }
 
         // 服務掛了就順手把它帶回來。
-        // 這一條同時補掉稽核發現的另一個洞：BridgeServer.onTimeout 自己 stopSelf()
-        // 之後 **START_STICKY 不會把它帶回來**（自己停的服務系統視為正常結束）。
-        // 那個洞原本沒有任何東西接得住。
+        // 這一條同時補掉另一個洞：BridgeServer.onTimeout 自己 stopSelf()
+        // 之後 **START_STICKY 不會把它帶回來**（自己停的服務，系統視為正常結束）。
+        // 除了這裡，沒有別的東西接得住。
         var restarted = false
         if (!serverAlive(ctx)) {
             runCatching { BridgeServer.start(ctx) }
@@ -91,7 +103,7 @@ class StaleWatchdog : BroadcastReceiver() {
                 .onFailure { Log.e(TAG, "橋接服務叫不起來", it) }
         }
 
-        // 2026-11-12：錶連著但資料卡住 → 先回頭掃一遍沒收走的（見 WearReceiver.sweep），掃得回來下一輪就不會再吵。
+        // 錶連著但資料卡住 → 先回頭掃一遍沒收走的（見 WearReceiver.sweep），掃得回來下一輪就不會再吵。
         if (watchConnected == true) {
             val app = ctx.applicationContext
             Thread { runCatching { WearReceiver.sweep(app) }.onFailure { Log.w(TAG, "回頭掃失敗", it) } }.start()
@@ -212,17 +224,19 @@ class StaleWatchdog : BroadcastReceiver() {
         /** 每隔多久看一次。資料是每 5 分鐘一塊，所以 15 分鐘足夠靈敏。 */
         private const val EVERY_MIN = 15L
 
-        
+        /**
+         * 幾分鐘沒新資料算「有點不對」／「要注意」。25 分鐘 ≈ 連續漏掉五塊，單次藍牙抖動不會這麼久。
+         * 手錶脫下來放桌上**不會**觸發（服務照跑、動作量照寫）—— 一充電就叫的話，過兩天通知就會被關掉。
+         */
         private const val QUIET_MIN = 25L
         private const val LOUD_MIN = 60L
 
         /**
          * 手錶連著、但資料還是卡這麼久 → 就算連著也要講。
          *
-         * 90 分鐘是從實測來的：2026-08-16 一整天的送達延遲最久 62 分鐘，
-         * 那是**正常**的（資料一筆沒掉）。留 1.5 倍的餘裕。
-         * 超過這個就不是 Doze 攢批次了，是傳送真的卡住 ——
-         * 那種情況今天也發生過（Tasks.await 沒逾時，整條傳送靜靜停擺）。
+         * 90 分鐘是從實測來的：正常的送達延遲最久量到 62 分鐘（資料一筆沒掉），留 1.5 倍的餘裕。
+         * 超過這個就不是休眠時攢批次了，是傳送真的卡住 ——
+         * 例如某個 Tasks.await 沒設逾時，整條傳送靜靜停擺。
          */
         private const val STUCK_MIN = 90L
 

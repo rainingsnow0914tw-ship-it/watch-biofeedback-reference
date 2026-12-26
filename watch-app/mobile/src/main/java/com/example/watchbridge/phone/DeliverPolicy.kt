@@ -1,24 +1,26 @@
 package com.example.watchbridge.phone
 
 /**
- * 📬 從中轉站拿到的話，什麼時候才算「送到錶了」（2026-11-19 code35；11-20 code36 照三份體檢改）。
+ * 📬 從中轉站拿到的話，什麼時候才算「送到錶了」。純邏輯，不碰 Android，離線可測。
  *
- * 澄 11-19 四端體檢 F01：以前 Relay.pollOnce 一拿到就把游標往前推，不管錶有沒有收到。
- *   錶剛好沒連手機（手機放遠了、藍牙斷一下）→ sendToWatch 回 0 → 那一則永遠不會再送；
- *   雲端和電腦還會一路把它記成「已叫過」。提醒、回話、看家警報都中。
+ * 為什麼需要這支：最早的寫法是一拿到就把游標往前推，不管錶有沒有收到。
+ *   錶剛好沒連手機（手機放遠了、藍牙斷一下）→ 送到 0 支 → 那一則永遠不會再送，
+ *   而雲端和電腦還一路把它記成「已叫過」。提醒、回話、警報全都會這樣不見。
  *
- * 規則（純邏輯，不碰 Android，離線可測）：
+ * 規則：
  *   · 至少一支錶收到 → 這一則算完成。
- *   · 沒有錶收到 → 留著，每 RETRY_MS 再試；是要緊的（提醒、叫床、看家警報）手機自己先跳一則通知（每則只跳一次）。
- *   · 放太久就放棄：要緊的 30 分鐘、其他 10 分鐘。「放多久」用雲端的鐘算。
- *
- * code36（Argon 3-1／3-2／3-3、Neon 10／11）：
- *   · 不再「第一則卡住、後面全部等」：每一則各自判斷。游標只推到第一則還沒完成的前面，後面已完成的另外記著不重送。
- *     （code35 是 break：前面卡一則回話，後面到點的提醒連手機通知都跳不出來；看家警報排在提醒後面會被拖到過期。）
- *   · 「要緊」不只認 kind=提醒：電腦叫床是 kind=睡眠部、看家警報是 kind=看家，帶 wake 的也算。
- *   · 同一則提醒的追叫（第 1、2、3 次）一起等到錶連回來時，只送最新那一則。
- *   · 送到了別支錶、但主錶（名字有 Ultra，跟 WearReceiver 認主檔同一個規矩）沒收到：不重送（那支會一直震），
+ *   · 沒有錶收到 → 留著，每 RETRY_MS 再試；要緊的（提醒、叫醒、警報）手機自己先跳一則通知（每則只跳一次）。
+ *   · 放太久就放棄：要緊的 30 分鐘、其他 10 分鐘。「放多久」用雲端的鐘算，手機的鐘可能不準。
+ *   · 每一則各自判斷，不是「第一則卡住、後面全部等」。
+ *     照順序等的話，前面卡一則普通回話，後面到點的提醒連手機通知都跳不出來，警報也會被拖到過期。
+ *     所以游標只推到第一則還沒完成的前面，後面已經完成的另外記著、不重送。
+ *   · 「要緊」不只看 kind，帶 wake（叫醒）的也算。
+ *   · 同一則提醒的追叫（第 1、2、3 次）一起等到錶連回來時，只送最新那一則，不要一秒內連跳三張。
+ *   · 送到了別支錶、但主錶（規矩只有一份，在 WearReceiver.isMainWatch）沒收到：不重送（那支會一直震），
  *     但要緊的照樣補一則手機通知。
+ *
+ * kind 是送話的那一端給的種類名，兩邊要用同一組字：
+ *   「提醒」到點的提醒、「叫醒」叫人起床、「警報」家裡的警報；其他（例如「回話」）都當一般訊息。
  */
 object DeliverPolicy {
     const val RETRY_MS = 10_000L
@@ -27,7 +29,7 @@ object DeliverPolicy {
 
     enum class Next { ADVANCE, HOLD, GIVE_UP }
 
-    private val URGENT_KINDS = setOf("提醒", "睡眠部", "看家")
+    private val URGENT_KINDS = setOf("提醒", "叫醒", "警報")
 
     fun isUrgent(kind: String?, wake: Boolean = false): Boolean = wake || (kind != null && kind in URGENT_KINDS)
 
@@ -44,8 +46,6 @@ object DeliverPolicy {
     fun phoneFallback(sent: Int, kind: String?, alreadyShown: Boolean, wake: Boolean = false, mainGotIt: Boolean = sent > 0): Boolean =
         isUrgent(kind, wake) && !alreadyShown && (sent == 0 || !mainGotIt)
 
-    fun isMainWatch(displayName: String?): Boolean = displayName?.contains("Ultra", ignoreCase = true) == true
-
     /** 游標只能推到「第一則還沒完成的」前面。ids＝這次拿到、比 since 新的全部編號；done＝已完成的。 */
     fun cursor(since: Long, ids: List<Long>, done: Set<Long>): Long {
         var c = since
@@ -56,7 +56,7 @@ object DeliverPolicy {
         return c
     }
 
-    
+    /** 同一則提醒的追叫，認得出是同一件事：「⏰ 09:00 了：澆花（晚了…）」和「⏰ 第 2 次：澆花」都回「澆花」。不是提醒回 null。 */
     fun chaseKey(kind: String?, text: String): String? {
         if (kind != "提醒" || !text.contains("：")) return null
         return text.substringAfter("：").substringBefore("（晚了").trim().ifBlank { null }

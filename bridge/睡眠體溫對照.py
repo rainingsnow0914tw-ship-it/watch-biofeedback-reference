@@ -1,7 +1,18 @@
-"""三星健康**沒有**把皮膚溫度寫進 Health Connect（它的 HC 寫入權限清單裡根本沒有
+"""睡眠體溫對照 —— 每一段主睡眠：皮膚溫度怎麼變、醒幾次，對照「睡前那段累不累」。
+
+為什麼要有這支：健康 App 會說某一晚睡覺時偏冷，但不會說那晚跟平常差在哪裡。
+這支把同一晚的皮膚溫度、醒來幾次、睡前那一天的活動量放在同一列，讓人自己看得出有沒有關係。
+
+資料從哪來：
+  - 皮膚溫度：**我們自己的手錶 App**（生理資料/手錶橋接/<日>.jsonl，type=skin_temp）。
+    三星健康**沒有**把皮膚溫度寫進 Health Connect（它的 HC 寫入權限清單裡根本沒有
     WRITE_SKIN_TEMPERATURE），所以 HC 線拿不到；用的是同一顆錶背感測器的原始讀數。
   - 睡眠階段、醒來：三星健康 → Health Connect → hc_puller（series/sleep.jsonl）。
+  - 睡前累不累：清醒多久才睡、睡前 24 小時的步數、睡前 24 小時電腦有在用的分鐘數
+    （電腦活動/<日>.jsonl，沒有這個檔就空著）。
 
+⚠ 不是醫療判斷。皮膚溫度不是體溫，只能跟**同一個人自己**的其他晚上比，只講對得上或對不上。
+⚠ 時間都換成這台電腦的時區；錶寫的是錶當地的牆上時間，所以錶和電腦要在同一個時區才對得上。
 
 用法：python 睡眠體溫對照.py            → 重算全部、寫 生理資料/睡眠體溫對照.md 與 .jsonl
       python 睡眠體溫對照.py --days 14  → 只看最近 14 晚"""
@@ -10,33 +21,40 @@ from __future__ import annotations
 import argparse
 import json
 import statistics as st
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import steps
+import utf8_output
+
 DATA = Path(__file__).resolve().parent.parent / "生理資料"
-TZ = timezone(timedelta(hours=8))
 AWAKE = {"1", "7"}                           # HC：1=清醒、7=躺著醒著
 MERGE_GAP = timedelta(minutes=90)            # 兩段睡眠隔不到 90 分鐘算同一覺
 MAIN_MIN = timedelta(hours=3)                # 合起來 ≥3 小時才算主睡眠
-WAKE_MIN = timedelta(minutes=5)
+WAKE_MIN = timedelta(minutes=5)              # 清醒滿 5 分鐘才算「醒來一次」
 
 
+# astimezone() 不給時區＝用這台電腦的，有夏令時間的地方也會照那一天的規則換。
+# 以前寫死一個時區的時差，在別的時區跑，睡眠和皮膚溫度會整整錯開好幾個小時，每一晚都「沒有資料」。
 def _z(s: str) -> datetime:
-    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(TZ)
+    """Health Connect 的時間（UTC）→ 這台電腦的時區。"""
+    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone()
 
 
 def _local(s: str) -> datetime:
-    return datetime.fromisoformat(s).replace(tzinfo=TZ)
+    """錶寫的時間（當地的牆上時間，沒有註明時區）→ 補上這台電腦的時區。"""
+    return datetime.fromisoformat(s).astimezone()
 
 
 def _jsonl(p: Path):
     if not p.exists():
         return
-    for line in p.open(encoding="utf-8", errors="replace"):
-        try:
-            yield json.loads(line)
-        except Exception:
-            continue
+    with p.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                yield json.loads(line)
+            except Exception:
+                continue
 
 
 # ── 睡眠：去重 → 合併成一覺一覺 ──────────────────────────────────────
@@ -62,7 +80,7 @@ def sleep_blocks() -> list[dict]:
 
 
 def wakes(stages) -> tuple[int, int]:
-    """ """
+    """回（醒來幾次, 清醒總分鐘）。連續的清醒片段併起來算一次；頭尾的不算，那是還沒睡著、或已經起床了。"""
     runs, cur = [], None
     for a, b, k in sorted(stages):
         if k in AWAKE:
@@ -114,18 +132,7 @@ def ten_min_medians(pts):
     return [(k, st.median(v)) for k, v in sorted(buckets.items())]
 
 
-def steps_between(a: datetime, b: datetime) -> int:
-    seen: dict[tuple, int] = {}
-    for r in _jsonl(DATA / "series" / "steps.jsonl"):
-        try:
-            s = _z(r["start_time"])
-        except Exception:
-            continue
-        if a <= s < b:
-            seen[(r["start_time"], r.get("end_time"))] = int(r.get("count") or 0)
-    return sum(seen.values())
-
-
+# ── 睡前累不累 ───────────────────────────────────────────────────────
 def pc_minutes(a: datetime, b: datetime) -> int | None:
     n, any_file = 0, False
     d = a.date()
@@ -179,16 +186,16 @@ def build(days: int | None) -> list[dict]:
         else:
             row["皮膚_整晚中位"] = None
             row["皮膚覆蓋"] = f"{len(tm)}/{int(need * 2)}"
-
+        # 清醒多久才睡：離上一段「任何」睡眠（含 30 分鐘以上的小睡）結束多久。中間要是有一段沒有睡眠資料，這個數字就會偏大
         prev = [x["end"] for x in every if x["end"] <= b["start"] and x["end"] - x["start"] >= timedelta(minutes=30)]
         prev_end = max(prev) if prev else None
         row["睡前清醒h"] = round((b["start"] - prev_end).total_seconds() / 3600, 1) if prev_end else None
         win = b["start"] - timedelta(hours=24)
-        row["睡前24h步數"] = steps_between(win, b["start"])
+        row["睡前24h步數"] = steps.between(win, b["start"], DATA / "series" / "steps.jsonl")      # 沒有資料是空的，不是 0
         row["睡前24h電腦分鐘"] = pc_minutes(win, b["start"])
         rows.append(row)
 
-
+    # 跟自己比：整晚中位、下降多少，各自拿所有晚上的中位數當「平常」
     med = [r["皮膚_整晚中位"] for r in rows if r.get("皮膚_整晚中位") is not None]
     drp = [r["下降"] for r in rows if r.get("下降") is not None]
     base_m = st.median(med) if med else None
@@ -203,7 +210,7 @@ def build(days: int | None) -> list[dict]:
             flags.append("起伏多")
         r["跟自己比"] = "、".join(flags)
     if days:
-        cut = (datetime.now(TZ) - timedelta(days=days)).date().isoformat()
+        cut = (datetime.now() - timedelta(days=days)).date().isoformat()
         rows = [r for r in rows if r["醒來日"] >= cut]
     return rows, base_m, base_d
 
@@ -213,9 +220,9 @@ def write(rows, base_m, base_d) -> Path:
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     cols = ["睡", "起", "睡多久h", "醒來次數", "清醒分鐘", "皮膚_入睡", "皮膚_整晚中位", "皮膚_最低", "最低在",
             "下降", "忽冷忽熱次數", "睡前清醒h", "睡前24h步數", "睡前24h電腦分鐘", "跟自己比"]
-    md = [f"# 睡眠皮膚溫度 × 睡前累不累（自動產生 {datetime.now(TZ):%Y-%m-%d %H:%M}）", "",
-          "> 皮膚溫度來自手錶阿寶 App（錶背感測器），睡眠階段來自三星健康。**不是體溫、不是醫療判斷**，只跟妳自己的其他晚上比。",
-          f"> 她自己的基準：整晚中位 {base_m if base_m is None else round(base_m, 2)}°C、"
+    md = [f"# 睡眠皮膚溫度 × 睡前累不累（自動產生 {datetime.now():%Y-%m-%d %H:%M}）", "",
+          "> 皮膚溫度來自自己的手錶 App（錶背感測器），睡眠階段來自三星健康。**不是體溫、不是醫療判斷**，只跟自己的其他晚上比。",
+          f"> 自己的基準：整晚中位 {base_m if base_m is None else round(base_m, 2)}°C、"
           f"入睡→最低 平常掉 {base_d if base_d is None else round(base_d, 2)}°C。",
           "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for r in rows:
@@ -226,6 +233,7 @@ def write(rows, base_m, base_d) -> Path:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int)
     a = ap.parse_args()

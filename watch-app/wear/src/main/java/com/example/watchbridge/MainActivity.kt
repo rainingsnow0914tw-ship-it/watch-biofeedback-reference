@@ -14,10 +14,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * v0.7 —— 畫面只負責兩件事：要權限、啟動服務。
+ * 畫面只負責兩件事：要權限、啟動服務。
  *
- * 為什麼畫面不再自己讀感測器（2026-08-12 的教訓）：
- *     上一版畫面和服務都會去註冊感測器，兩邊會搶。
+ * 為什麼畫面不自己讀感測器：
+ *     第一版畫面和服務都會去註冊感測器，兩邊會搶。
  *     血氧那次就是搶出來的 —— 一個會期沒收乾淨，
  *     整組心率和皮膚溫度被餓死，最後只能重開手錶才救回來。
  *     **感測器只能有一個主人。** 那個主人是 CollectorService。
@@ -30,8 +30,8 @@ class MainActivity : Activity() {
     private lateinit var big: TextView
     private lateinit var small: TextView
 
-    // 11-03 Ultra 2（Wear OS 7／Android 17）：舊的 BODY_SENSORS 被換成 health.READ_HEART_RATE，舊名字系統裡根本沒有，
-    // 永遠拿不到 → 主畫面一直等、服務不開工。新系統改認新名字。
+    // 新的 Wear OS 把 BODY_SENSORS 換成了 health.READ_HEART_RATE。實測在新錶上舊名字系統裡根本沒有，
+    // 永遠拿不到 → 主畫面一直等、服務不開工。所以新系統（API 36 起）改認新名字。
     private val sensorPerm = if (android.os.Build.VERSION.SDK_INT >= 36) "android.permission.health.READ_HEART_RATE"
         else Manifest.permission.BODY_SENSORS
 
@@ -98,7 +98,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         showStatus()
-        
+        // 有人打開 App＝App 在前景，權限最完整，是最好的重掛時機；心率還新鮮就不動（見 HrRefreshPolicy）。
         CollectorService.live?.let { runCatching { it.refreshHr("open") } }
     }
 

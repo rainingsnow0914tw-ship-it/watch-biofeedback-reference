@@ -15,29 +15,27 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * 🫀 量心電圖／體脂 —— 一次性的探針畫面（2026-10-27 code64）。
+ * 🧪 感測器測試（心電、體脂）—— 一次性的探針畫面。
  *
  * ## 這頁為什麼存在
  *
- * ECG_ON_DEMAND／BIA_ON_DEMAND 從 08-12 起就在這台錶的能力清單裡（19 種之一），
- * 但我們從沒開過：要手指按著錶框電極才量得到，背景跑不了。
- * 10-27 新錶調查把「文件列有卻說拿不到」當成矛盾 —— 查證後是設計選擇不是政策擋。
- * 這頁就是**真的按一次**，看 SDK 回不回資料、status 是什麼，
- * 給「買不買新錶、要不要做這條線」當依據。目前是探針，不是功能。
+ * ECG_ON_DEMAND／BIA_ON_DEMAND 在實測那支錶的能力清單裡，但要手指按著錶框電極才量得到，背景跑不了。
+ * 「能力清單裡有」跟「第三方 App 真的拿得到」是兩回事，光看文件分不出來。
+ * 這頁就是**真的按一次**，看 SDK 回不回資料、status 是什麼，再決定要不要做這條線。目前是探針，不是功能。
  *
  * ## 感測器只能有一個主人
  *
- * 這頁**不自己碰 SDK**（MainActivity 檔頭 08-12 的教訓：兩邊搶會把心率餓死）。
- * 按鈕只送廣播給 CollectorService，由它手上那個 SamsungSensors 去開 tracker；
+ * 這頁**不自己碰 SDK**（MainActivity 檔頭寫過的教訓：兩邊搶會把心率餓死）。
+ * 按鈕只送廣播給 CollectorService，由它手上那個 SamsungSensors 去開追蹤器；
  * 進度一句話再用廣播送回來顯示。資料走 CollectorService.write 那條路，
  * 跟心率、標記同一個 jsonl，自動享有補送與斷點續傳。
  *
- * ## 手指放哪（三星官方 ECG／BIA 的按法）
+ * ## 手指放哪（三星 ECG／BIA 的按法）
  *
  *   ECG：前臂放桌上，另一手的手指**輕按住上方那顆鍵**（Home 鍵）30 秒，不要說話不要動。
  *   BIA：手臂抬到胸口高度，另一手的**中指按上鍵、無名指按下鍵**，兩指同時按住，手指不碰到彼此。
  *
- * 家規：不講醫療判斷。這頁只顯示「收到幾筆／status」，不畫波形、不講心律。
+ * ⚠ 不講醫療判斷。這頁只顯示「收到幾筆／status」，不畫波形、不講心律。
  */
 class ProbeActivity : Activity() {
 
@@ -57,13 +55,13 @@ class ProbeActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        // 量的時候螢幕不能暗：暗掉 app 就凍結（wearos skill 鐵律），30 秒就白按了。
+        // 量的時候螢幕不能暗：一暗，這個畫面就會被系統凍結，30 秒就白按了。
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 28, 24, 40)
             addView(TextView(this@ProbeActivity).apply {
-                text = "🫀 量心電圖／體脂"
+                text = "🧪 感測器測試"
                 textSize = 15f
                 setTextColor(Color.parseColor("#E8637A"))
                 gravity = Gravity.CENTER
@@ -78,11 +76,11 @@ class ProbeActivity : Activity() {
             setPadding(0, 4, 0, 8)
         }
         box.addView(status)
-        box.addView(button("🫀 量心電圖 30 秒", "#E8637A") {
+        box.addView(button("🫀 試讀心電感測器 30 秒", "#E8637A") {
             start("ecg", "手指輕按住上方那顆鍵，不動不說話")
         })
         box.addView(hint("ECG：前臂放桌上，另一手手指**按住上方按鍵**（錶框電極）30 秒。"))
-        box.addView(button("⚖️ 量體脂", "#F0B64A") {
+        box.addView(button("⚖️ 試讀體脂感測器", "#F0B64A") {
             start("bia", "中指按上鍵、無名指按下鍵，兩指同時按住")
         })
         box.addView(hint("BIA：手臂抬到胸口，另一手**中指按上鍵、無名指按下鍵**，兩指不要碰到彼此。"))
@@ -102,7 +100,7 @@ class ProbeActivity : Activity() {
         timer = object : CountDownTimer(SamsungSensors.PROBE_SECONDS * 1000L, 1000L) {
             override fun onTick(ms: Long) {
                 val cur = status.text.toString()
-                
+                // 服務回的進度優先；還沒回就顯示倒數，讓人知道還要按多久。
                 val head = cur.substringBefore("\n")
                 status.text = "$head\n${ms / 1000} 秒"
             }
@@ -150,8 +148,8 @@ class ProbeActivity : Activity() {
         const val ACTION = "com.example.watchbridge.PROBE"
         /** 服務 → 畫面：進度一句話。extra text。 */
         const val STATUS = "com.example.watchbridge.PROBE_STATUS"
-        /** 設定 BIA 用的身高體重（只存在錶上的 SharedPreferences，**不進 git**）：
-         *  adb shell am broadcast -a com.example.watchbridge.PROBE_PROFILE --ef height 160 --ef weight 55 --ei gender 0 --ei age 35 */
+        /** 設定 BIA 用的身高體重（只存在錶上的 SharedPreferences，**不進資料檔也不進倉庫**）。下面的數字是範例：
+         *  adb shell am broadcast -a com.example.watchbridge.PROBE_PROFILE --ef height 170 --ef weight 65 --ei gender 1 --ei age 30 */
         const val PROFILE = "com.example.watchbridge.PROBE_PROFILE"
     }
 }

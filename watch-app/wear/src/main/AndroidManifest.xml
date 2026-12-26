@@ -5,7 +5,9 @@
     <!-- 宣告這是手錶 app。沒有這行，系統會當成手機 app -->
     <uses-feature android:name="android.hardware.type.watch" />
 
-    
+    <!-- 只用來把無線偵錯的開關寫回 1（Wi-Fi 斷一下，系統就會把它關掉；見 KeepWifi.kt 的 AdbKeeper）。
+         不給也能跑，只是要自己去錶上開無線偵錯。要的話用 adb 給一次：
+         adb -s <watch> shell pm grant com.example.watchbridge android.permission.WRITE_SECURE_SETTINGS -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
@@ -14,69 +16,70 @@
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <!-- 螢幕關著也要繼續量的話需要這個（Android 12 以上） -->
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
-    <!-- 之後要把資料送到電腦時用得到 -->
-    <!-- 加速度計要這兩個。2026-08-13 實測：只有 BODY_SENSORS 的話，
+    <!-- 加速度計要這兩個。實測：只有 BODY_SENSORS 的話，
          ACCELEROMETER_CONTINUOUS 會直接回 PERMISSION_ERROR。
          · ACTIVITY_RECOGNITION      —— 動作偵測（執行時權限，要 grant）
          · HIGH_SAMPLING_RATE_SENSORS —— Android 12 起，高於 200Hz 的取樣要它 -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
+    <!-- 之後要把資料直接送到電腦時用得到（現在都走藍牙經過手機） -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 10-30 code70：TalkLog 記「錶此刻靠什麼上網」要讀網路狀態（code69 寫成「讀不到」） -->
+    <!-- TalkLog 記「錶此刻靠什麼上網」要讀網路狀態，少了它只會記成「讀不到」 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- 11-05 保持 Wi-Fi：requestNetwork 需要 -->
+    <!-- 保持 Wi-Fi：requestNetwork 需要 -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 長駐收集服務。沒有這幾個，螢幕一暗系統就把 app 凍結，
-         「戴著就會收」這件事會變成假的（2026-08-13 實測過）。 -->
+         「戴著就會收」這件事會變成假的（實測過）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
-    <!-- 12-09 code131 📞 錶上通話：螢幕暗掉還要繼續錄音／播放 → microphone 型前景服務；走「通話」音訊路要能改音訊模式。 -->
+    <!-- 📞 錶上通話：螢幕暗掉還要繼續錄音／播放 → microphone 型前景服務；走「通話」音訊路要能改音訊模式。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 常駐通知是系統判斷「這 app 在做正事」的依據，不是裝飾 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- 重開機之後自己爬起來。沒有這個，手錶重開一次收集就永遠停了，
-         而且**完全看不出來**（錶面正常、圖示在、沒有錯誤）。
-         2026-08-15 稽核查出來的漏洞。 -->
+         而且**完全看不出來**（錶面正常、圖示在、沒有錯誤）。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- ⚠ 2026-08-16 補上。**這行原本不存在，而程式早就在呼叫 Vibrator。**
+    <!-- ⚠ **這一行漏過一次，而程式早就在呼叫 Vibrator。**
          後果：震動被系統擋掉，但呼叫包在 runCatching 裡 —— **安靜地失敗**。
-         我早上「驗證」記一筆的時候只確認了資料有寫進檔案，
+         當時「驗證」只確認了資料有寫進檔案，
          **沒有確認手腕有沒有感覺到**，所以完全沒發現。
 
-         這件事的嚴重性在於：**震動是警報唯一的輸出通道**。
-         沒有這行，之後做的警報會是一個完全靜音的警報器 ——
+         這件事的嚴重性在於：**震動是警報最可靠的輸出通道**（錶常常是靜音的）。
+         沒有這行，警報會是一個完全沒有動靜的警報器 ——
          程式跑得好好的、日誌寫著「已通知」，而人什麼都感覺不到。 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    
+    <!-- 讀手錶上的錄音檔，才能走藍牙把它送到手機（見 AudioSender）。
+         不然錄音只能靠 adb 撈，而無線偵錯會自己關 —— 錄音躺在錶上沒人知道，電腦那邊還以為沒有錄音檔。
+         ⚠ 這是執行期權限，裝完要 `pm grant`，不然 scan() 會靜靜地看不到東西。 -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <!-- 2026-10-17 跟阿寶說：app 自己用 SpeechRecognizer 聽（不開 Google 畫面），要麥克風。
+    <!-- 跟阿寶說：App 自己用 SpeechRecognizer 聽（不開 Google 畫面），要麥克風。
          裝完用 adb 授：adb shell pm grant com.example.watchbridge android.permission.RECORD_AUDIO -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- 警報階梯要排「15~20 分鐘後再一輪」。Android 14 以上不宣告這個，
+    <!-- 精確鬧鐘：hard_restart 要靠它把服務叫回來（CollectorService.scheduleRestart）。Android 14 以上不宣告這個，
          排程會被直接拒絕 —— 而且是排的時候才拒，不是啟動時。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
-    
+    <!-- 警報畫面的備援：用全螢幕通知把整頁帶出來，不能只發一則會被滑掉的通知。平常走下面的覆蓋視窗。 -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
-    <!-- ⚠ 2026-08-17 05:22 加。**這是警報畫面唯一走得通的路。**
-         這支錶（Watch5 Pro / One UI 8 / Android 14）**完全禁止背景啟動 Activity**：
+    <!-- ⚠ **這是警報畫面唯一走得通的路。**
+         實測的錶（Galaxy Watch5 Pro／Android 14）**完全禁止背景啟動 Activity**：
            · 前景服務直接 startActivity          → BAL_BLOCK
            · 走全螢幕通知讓系統代發（正規做法）  → 一樣 BAL_BLOCK
              （日誌顯示 balAllowedByPiCreator=ALLOW_BAL、balAllowedByPiSender=ALLOW_BAL，
                而 resultIfPiSenderAllowsBal=BAL_BLOCK —— 兩邊都說可以，結果還是擋）
-         連 Samsung 自己的 wearable.sysui 代發都被否決。
+         連系統自己的介面代發都被否決。
 
          覆蓋視窗是**不經過 Activity** 的，BAL 那套規則管不到它。
          代價：這個權限要手動授予（設定裡找不到就用 adb），恢復原廠要重下。
@@ -112,7 +115,10 @@
              錶冠按兩下的自訂按鍵設定只列得出可以被外部啟動的 activity。
              taskAffinity 留空 + excludeFromRecents：按完就結束，
              不要留在最近工作列裡擋路。 -->
-        
+        <!-- ⚠ launchMode="singleTask" 不能拿掉。用預設的 standard 時，每次啟動都新開一個實例疊上去，
+             關掉最上面那個，下面那個就露出來 —— 看起來就像「記完之後又跳出來一次」。
+             singleTask = 再收到啟動意圖時重用既有實例，並清掉它上面的東西。
+             配合程式裡的 finishAndRemoveTask() 一起用。 -->
         <activity
             android:name=".MarkActivity"
             android:exported="true"
@@ -127,8 +133,7 @@
             </intent-filter>
         </activity>
 
-        
-        <!-- 2026-11-13「燈」：打開就切換臥室的燈（錶 → 手機 → 燈，不靠電腦）。
+        <!-- 「燈」：打開就切換家裡的燈（錶 → 手機 → 燈，不靠電腦）。
              exported＋LAUNCHER：三星自訂按鍵／快速啟動手勢才選得到它。 -->
         <activity
             android:name=".LampActivity"
@@ -144,6 +149,10 @@
             </intent-filter>
         </activity>
 
+        <!-- 手腕對講機。
+             TalkActivity：按一下 → 系統辨識器把話變文字 → MessageClient /said 到手機。
+             SayService（在下面）：手機 /say 送一句話來 → 震一下 → 錶的語音引擎唸出來 ＋ 一則通知。
+             ⚠ MESSAGE_RECEIVED 的 pathPrefix 少宣告一行，就整條路安靜不通，不會有任何錯誤訊息。 -->
         <activity
             android:name=".TalkActivity"
             android:exported="true"
@@ -157,13 +166,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 2026-10-27 code64：🫀 量心電圖／體脂探針。exported=true 才會出現在 app 列表；
+        <!-- 🧪 感測器測試（心電、體脂的探針）。圖示不叫「量心電圖」：它只確認拿不拿得到資料，不畫波形、不判讀。exported=true 才會出現在 App 列表；
              記一筆最底下也有入口。它只送廣播，感測器仍由 CollectorService 一個主人管。 -->
         <activity
             android:name=".ProbeActivity"
             android:exported="true"
             android:icon="@drawable/ico_ecg"
-            android:label="量心電圖"
+            android:label="感測器測試"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:keepScreenOn="true"
@@ -173,7 +182,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 10-28 code66：阿寶說過的話。app 清單也有入口，通知點了也進這頁。 -->
+        <!-- 阿寶說過的話。App 清單也有入口，通知點了也進這頁。 -->
         <activity
             android:name=".HistoryActivity"
             android:exported="true"
@@ -187,7 +196,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 12-09 code131 📞 阿寶電話：對著錶講、錶上聽阿寶回（Call.kt）。app 清單有自己的入口，側鍵按兩下可以指到這裡。 -->
+        <!-- 📞 阿寶電話：錶上的即時語音通話（Call.kt）。App 清單有自己的入口，側鍵按兩下可以指到這裡。 -->
         <activity
             android:name=".CallActivity"
             android:exported="true"
@@ -215,7 +224,7 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="" />
-        <!-- 阿寶說的話那張卡（10-18 改成真正畫面：實體鍵收、捲動原生、不滑掉） -->
+        <!-- 阿寶說的話那張卡（真正的畫面：實體鍵收、捲動原生，滑動只用來捲字） -->
         <activity
             android:name=".SayCardActivity"
             android:exported="false"
@@ -225,8 +234,8 @@
             android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/SayCardTheme" />
-        <!-- 11-05 code92 遠端診斷（Diag.kt）：手機 /watch_diag → MessageClient /diag → 這裡回 /diag_reply。
-             白名單只有 status/log/restart_collector/wifi_on/wifi_off，不能裝、不能刪。 -->
+        <!-- 遠端診斷（Diag.kt）：手機 /watch_diag → MessageClient /diag → 這裡回 /diag_reply。
+             能下的指令只有 Diag.COMMANDS 那份名單，不能裝、不能刪。 -->
         <service
             android:name=".DiagService"
             android:exported="true">
@@ -235,6 +244,7 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/diag" />
             </intent-filter>
         </service>
+        <!-- 藍牙更新：只收自己套件名的 APK、一定要人在錶上按安裝 -->
         <service
             android:name=".UpdateService"
             android:exported="true">
@@ -254,11 +264,11 @@
         </service>
 
         <!-- 監聽三星原生跌倒偵測發出的通知。
-             這是目前找到**唯一能即時拿到那個訊號**的管道 ——
-             safety_assistance 有 SOS 通知頻道（mId=8280），而通知是推播不是輪詢。
+             safety_assistance 有 SOS 通知頻道，而通知是推播、不用輪詢，是目前找到最快的一條路。
+             ⚠ 真的跌倒時它會不會發、長什麼樣，還沒有驗過，所以現在只記錄、不動作（見 FallWatcher）。
 
              ⚠ 授權要用 adb（手錶上那個設定頁很難找）：
-               adb shell cmd notification allow_listener                  com.example.watchbridge/com.example.watchbridge.FallWatcher
+               adb shell cmd notification allow_listener com.example.watchbridge/com.example.watchbridge.FallWatcher
              恢復原廠或重新配對之後要重下一次。 -->
         <service
             android:name=".FallWatcher"
@@ -269,15 +279,7 @@
             </intent-filter>
         </service>
 
-        <!-- 警報畫面。紅底黃字的 HELP ＋「敲螢幕三下停止警報」跑馬燈。
-             這個畫面的讀者**不是配戴者**，是扶起他的那個陌生人 —— 見 AlarmActivity 檔頭。
-
-             · showWhenLocked / turnScreenOn：螢幕是黑的、錶還鎖著也要亮起來
-             · excludeFromRecents：警報不該留在最近工作列裡
-             · exported=false：只有自己叫得動，不需要外部啟動
-             · launchMode=singleTask：連續觸發不要疊出好幾層關不完 -->
-        
-        
+        <!-- 📶 保持 Wi-Fi：點一下讓錶一直開著 Wi-Fi，手機藍牙照常連著也行（KeepWifi.kt） -->
         <activity
             android:name=".KeepWifiActivity"
             android:exported="true"
@@ -291,6 +293,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 🎬 錄動作：教錶認自己的日常動作（MotionLabActivity.kt） -->
         <activity
             android:name=".MotionLabActivity"
             android:exported="true"
@@ -306,6 +309,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 警報畫面（平常走覆蓋視窗 AlarmOverlay，這個是備援）。紅底黃字的 HELP ＋「敲螢幕三下停止警報」跑馬燈。
+             這個畫面的讀者**不是配戴者**，是扶起他的那個陌生人 —— 見 AlarmActivity 檔頭。
+
+             · showWhenLocked / turnScreenOn：螢幕是黑的、錶還鎖著也要亮起來
+             · excludeFromRecents：警報不該留在最近工作列裡
+             · exported=false：只有自己叫得動，不需要外部啟動
+             · launchMode=singleTask：連續觸發不要疊出好幾層關不完 -->
         <activity
             android:name=".AlarmActivity"
             android:exported="false"
@@ -328,7 +338,7 @@
              而且是安靜地失敗。
              要支援解鎖前收集，得整個改用 device-protected storage，
              那是另一件事，現在不做。 -->
-        <!-- 2026-09-17：週日體重提醒的測試入口。不收參數，被亂觸發最多就是輕震兩下。 -->
+        <!-- 每週體重提醒的測試入口。不收參數，被亂觸發最多就是輕震兩下。 -->
         <receiver
             android:name=".體重提醒測試"
             android:exported="true">

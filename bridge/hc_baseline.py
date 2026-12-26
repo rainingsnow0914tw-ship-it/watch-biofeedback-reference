@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""這是三層架構的第二層，也是最容易被跳過的一層。
+r"""hc_baseline.py —— 基線層：算出「這個人平常長什麼樣」。
+
+這是三層架構的第二層，也是最容易被跳過的一層。
+沒有基線就沒有異常 —— 「心率 78」（編的）本身不代表任何事情，
+對某些人那是靜息、對某些人那是緊張。要有他自己的分布才有意義。
 
 而且基線不能只有一個數字。同一個人早上和半夜的靜息心率就不一樣，
+所以基線是「按時段切開的分布」，比的時候拿當下的時段去比。
 
     python hc_baseline.py                # 印報告
     python hc_baseline.py --json         # 給判讀層吃的格式
     python hc_baseline.py --check heart_rate=118
+                                         # 問「現在 118 算不算異常」
 
 判讀層要用的是最底下三個函式：
     load_series()   讀時間序列
@@ -14,7 +20,10 @@ r"""這是三層架構的第二層，也是最容易被跳過的一層。
     assess()        拿一個當下數值去比基線，回傳判斷 + 信心
 
 誠實邊界（寫在程式裡，不要在報告裡假裝沒有）：
-    · 皮膚溫度目前這條路拿不到（見交接頁），所以這裡不做溫度判讀。"""
+    · 資料不足時回 status="insufficient"，不是回「正常」。
+      「沒看到異常」跟「一切正常」是兩件事，這層必須分得清楚。
+    · Health Connect 這條路拿不到皮膚溫度（那要走手錶自己的 app），所以這裡不做溫度判讀。
+    · 這不是醫療判斷，只是「跟這個人自己的過去比，對不對得上」。"""
 
 from __future__ import annotations
 
@@ -28,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from hc_quality import (BASELINE_TARGET_DAYS, baseline_status,
                         heart_rate_evidence, sleep_evidence)
+import utf8_output
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "生理資料"
 
@@ -39,7 +49,7 @@ GOOD_DAYS = 14          # 其他舊型別；心率／睡眠另需 30 個有效�
 # 太細 → 每桶樣本太少，分布抖；太粗 → 早上跟半夜被混在一起。
 BUCKET_HOURS = 3
 
-
+# 一筆紀錄要有「時間」，不同型別欄位名不一樣，照順序找
 TIME_FIELDS = ("time", "start_time", "session_start_time", "end_time",
                "session_end_time")
 
@@ -118,6 +128,12 @@ def bucket_of(dt: datetime) -> int:
     return (dt.hour // BUCKET_HOURS) * BUCKET_HOURS
 
 
+def mean_clock(times: list[datetime]) -> float:
+    """幾個鐘點的平均，在 24 小時的圓上算。直接平均的話，23:30 和 00:30 會變成中午。"""
+    a = [(t.hour + t.minute / 60) / 24 * 2 * math.pi for t in times]
+    return round(math.atan2(sum(map(math.sin, a)), sum(map(math.cos, a))) / (2 * math.pi) * 24, 1) % 24
+
+
 def bucket_label(start: int) -> str:
     return f"{start:02d}-{(start + BUCKET_HOURS) % 24:02d} 點"
 
@@ -132,7 +148,7 @@ def numeric_field(dtype: str) -> str | None:
         "oxygen_saturation": "percentage",
         "respiratory_rate": "rate",
         # 三星的壓力分數 0~100，數字越高壓力越大。
-
+        # 一樣按時段切開比 —— 半夜的「平常壓力」跟下午的不會一樣。
         "stress": "score",
         "body_temperature": "celsius",
         "basal_metabolic_rate": "watts",
@@ -142,7 +158,8 @@ def numeric_field(dtype: str) -> str | None:
 def build_numeric(dtype: str, records: list[dict]) -> dict:
     """某個數值型別的基線：整體分布 + 每個時段桶的分布。
 
-    回傳的 buckets 是判讀層真正要用的東西 ——"""
+    回傳的 buckets 是判讀層真正要用的東西 ——
+    比對時拿「現在幾點」找對應的桶，而不是拿一個全天平均去比。"""
     field = numeric_field(dtype)
     quality = None
     if dtype == "heart_rate":
@@ -194,8 +211,11 @@ def build_numeric(dtype: str, records: list[dict]) -> dict:
 
 
 def build_sleep(records: list[dict]) -> dict:
-    """睡眠基線。對這個專案特別重要，原因不是健康 ——
-    之後應該改吃這裡的結果。"""
+    """睡眠基線。判讀層要靠它回答「這一覺睡完，起來多久了」：
+    只看時鐘，分不出剛起床和還沒睡，同一個鐘點這兩種情況該說的話不一樣。
+    care.py 目前用時鐘判斷時段，之後應該改吃這裡的結果。
+
+    另外這也是求證（verify_claim.py）的素材：有人說「我剛睡過」，就是來這裡查。"""
     sessions, quality = sleep_evidence(records)
 
     if not sessions:
@@ -223,13 +243,8 @@ def build_sleep(records: list[dict]) -> dict:
         "session_span_hours": {
             "p50": round(percentile(spans, 0.50), 2),
         },
-
-        "typical_bedtime_hour": round(
-            statistics.fmean([s["start"].hour + s["start"].minute / 60
-                              for s in sessions]), 1),
-        "typical_wake_hour": round(
-            statistics.fmean([s["end"].hour + s["end"].minute / 60
-                              for s in sessions]), 1),
+        "typical_bedtime_hour": mean_clock([s["start"] for s in sessions]),
+        "typical_wake_hour": mean_clock([s["end"] for s in sessions]),
         "last_session": {
             "start": latest["start"].isoformat(),
             "end": latest["end"].isoformat(),
@@ -274,7 +289,9 @@ def build(data_dir: Path = DATA_DIR) -> dict:
 def coverage(records: list[dict], window_hours: int = 48) -> dict:
     """最近 48 小時裡，有幾個小時真的有資料。
 
-    這個數字比基線本身更常救命：判讀層必須分得出"""
+    這個數字比基線本身更常救命：判讀層必須分得出
+    「量到了而且正常」跟「根本沒量到」。手錶脫下來充電、
+    app 被系統殺掉、Wi-Fi 斷線 —— 看起來都像「一切平靜」。"""
     if not records:
         return {"hours_with_data": 0, "window_hours": window_hours, "ratio": 0.0}
     now = datetime.now().astimezone()
@@ -293,17 +310,21 @@ def coverage(records: list[dict], window_hours: int = 48) -> dict:
 # ── 判讀：拿當下數值比基線 ─────────────────────────────────────────────
 def assess(dtype: str, value: float, when: datetime | None = None,
            baseline: dict | None = None, data_dir: Path = DATA_DIR) -> dict:
-    """刻意回傳三種狀態而不是二分：
+    """「現在這個數值，對這個人來說算不算異常？」
+
+    刻意回傳三種狀態而不是二分：
         insufficient —— 基線還不夠，不下判斷（這是最重要的一種）
+        normal       —— 落在他自己的 p10~p90 之間
         high / low   —— 超出，附上超出多少個標準差
 
+    資料不夠就閉嘴，比亂報警重要 —— 假警報多了，人就會開始忽略，
     整套系統就廢了。"""
     when = when or datetime.now().astimezone()
     baseline = baseline or build(data_dir)
     info = baseline.get("types", {}).get(dtype)
 
     # A growing distribution may be useful for inspection, but must not be
-
+    # described to the wearer as an established normal range.
     if not info or info.get("status") != "mature" or not info.get("overall"):
         quality = (info or {}).get("quality") or {}
         return {"status": "insufficient", "type": dtype, "value": value,
@@ -344,15 +365,15 @@ def assess(dtype: str, value: float, when: datetime | None = None,
 
 def _phrase(dtype: str, value: float, verdict: str,
             ref: dict, scope: str) -> str:
-    """ """
+    """給人看的一句話。刻意講「跟你自己比」，不講醫療語言。"""
     name = {"heart_rate": "心率", "resting_heart_rate": "靜息心率",
             "heart_rate_variability": "HRV", "oxygen_saturation": "血氧",
             "respiratory_rate": "呼吸率"}.get(dtype, dtype)
     if verdict == "normal":
-        return (f"{name} {value}，落在妳{scope}已觀測資料的 p10~p90 區間"
+        return (f"{name} {value}，落在你{scope}已觀測資料的 p10~p90 區間"
                 f"（{ref['p10']}~{ref['p90']}）；不代表健康正常")
     direction = "高" if verdict == "high" else "低"
-    return (f"{name} {value}，比妳{scope}平常{direction}"
+    return (f"{name} {value}，比你{scope}平常{direction}"
             f"（平常 {ref['p10']}~{ref['p90']}，中位 {ref['p50']}）")
 
 
@@ -423,10 +444,7 @@ def report(baseline: dict) -> str:
 
 
 def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    utf8_output.on()
     ap = argparse.ArgumentParser(description="生理資料基線層")
     ap.add_argument("--data-dir", default=str(DATA_DIR))
     ap.add_argument("--json", action="store_true", help="輸出 JSON 給判讀層")

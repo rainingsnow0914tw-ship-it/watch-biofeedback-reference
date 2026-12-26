@@ -4,10 +4,9 @@ import com.example.watchbridge.HrRefreshPolicy.HardAct
 import com.example.watchbridge.HrRefreshPolicy.SdkCheck
 
 /**
- * Standalone offline test (11-07 code99)：心率重掛與權限缺失紀錄。跑法同 SayPolicyTest（見 工程日誌 11-06）。
- * 12-02 加：silent-3 脫錶不重掛、徹底重連、三星補連、hard_restart 防連發。
- * 12-02 複查改：「脫錶」要別的感測器也沒說戴著才算、OFF_BODY 滿一小時過期、戴著時的假 OFF_BODY 不歸零；
- *   加 4 段真資料重放（11-18、11-12、11-17、12-01，輸入怎麼抽的見各段註解）。
+ * 離線測試（自帶 main，不用 JUnit）：心率重掛與權限缺失紀錄、脫錶不重掛、徹底重連、三星補連、hard_restart 防連發。
+ * 「脫錶」要別的感測器也沒說戴著才算、OFF_BODY 滿一小時過期、戴著時的假 OFF_BODY 不歸零。
+ * 後面有四段情境重播：**數字全部是編的**，只保留實際遇過的形狀（先後順序、隔多久、哪一句話卡在那裡）。
  */
 object HrRefreshPolicyTest {
     @JvmStatic
@@ -21,7 +20,7 @@ object HrRefreshPolicyTest {
 
         // missing
         case("all granted -> nothing missing") { check(P.missing(all).isEmpty()) }
-        case("11-07 real case: two background perms revoked") {
+        case("two background perms revoked after an update") {
             val g = all + mapOf(bg to false, bsb to false)
             check(P.missing(g) == listOf(bsb, bg)) { P.missing(g).toString() }
         }
@@ -45,8 +44,8 @@ object HrRefreshPolicyTest {
         case("watchdog, hr stale 10 min, last rereg 5 min ago -> re-register") { check(P.shouldReregister("watchdog", 600_000, 300_000)) }
         case("watchdog, hr fresh -> leave it") { check(!P.shouldReregister("watchdog", 5_000, NEVER)) }
 
-        // ── 12-02 silent-3 ① 脫錶時看門狗不重掛，遠端照掛 ──
-        case("watchdog, off body -> do NOT re-register (12-01 20:09/20:29 on the table)") {
+        // ── ① 脫錶時看門狗不重掛，遠端照掛 ──
+        case("watchdog, off body -> do NOT re-register (watch lying on the table)") {
             check(!P.shouldReregister("watchdog", 600_000, NEVER, offBody = true))
         }
         case("watchdog, worn, hr dead -> still re-registers as before") {
@@ -59,22 +58,22 @@ object HrRefreshPolicyTest {
             check(P.shouldReregister("open", NEVER, NEVER, offBody = true))
             check(P.shouldReregister("stall", NEVER, NEVER, offBody = true))
         }
-        // ── 12-02 複查：isOffBody(raw, 那句幾毫秒前, 佩戴融合判斷是 off, 別的感測器說戴著) ──
+        // ── isOffBody(raw, 那句幾毫秒前, 佩戴融合判斷是 off, 別的感測器說戴著) ──
         val MIN1 = 60_000L
         val HOUR = 60 * MIN1
         case("isOffBody: HS says OFF_BODY (fresh) and skin/motion don't say worn -> off body (table)") {
             check(P.isOffBody(P.AVAIL_OFF_BODY, 5 * MIN1, wearOff = false, worn = false))
             check(P.isOffBody(P.AVAIL_OFF_BODY, HOUR, wearOff = false, worn = false))   // 剛好一小時還算
         }
-        case("isOffBody: fused off and skin/motion don't say worn -> off body (her off button / table)") {
+        case("isOffBody: fused off and skin/motion don't say worn -> off body (off button / table)") {
             check(P.isOffBody(P.AVAIL_ACQUIRING, 5 * MIN1, wearOff = true, worn = false))
             check(P.isOffBody("", Long.MAX_VALUE, wearOff = true, worn = false))
         }
         case("isOffBody: skin+delta+motion say worn -> NOT off body, whatever HS/fused say (fake OFF_BODY while stuck)") {
             check(!P.isOffBody(P.AVAIL_OFF_BODY, 1 * MIN1, wearOff = true, worn = true))
-            check(!P.isOffBody(P.AVAIL_ACQUIRING, 10 * MIN1, wearOff = true, worn = true))   // 舊測試第 62 行鎖死的就是這種，改掉
+            check(!P.isOffBody(P.AVAIL_ACQUIRING, 10 * MIN1, wearOff = true, worn = true))   // 第一版把這種當成脫錶，重掛就這樣被擋掉
         }
-        case("isOffBody: OFF_BODY older than an hour no longer counts (11-11 22:42 word blocked 23:43-00:30)") {
+        case("isOffBody: OFF_BODY older than an hour no longer counts (one old word must not block forever)") {
             check(!P.isOffBody(P.AVAIL_OFF_BODY, HOUR + 1, wearOff = false, worn = false))
             check(!P.isOffBody(P.AVAIL_OFF_BODY, 61 * MIN1, wearOff = false, worn = false))
         }
@@ -99,7 +98,7 @@ object HrRefreshPolicyTest {
             repeat(4) { s = P.nextAcqStreak(s, ACQ, hrFresh = false, offBody = false, charging = false, worn = false) }
             check(s == 4) { "s=$s" }
         }
-        case("acq streak: worn + (fake) OFF_BODY still counts as stuck (11-18 ACQUIRING/OFF_BODY alternation)") {
+        case("acq streak: worn + (fake) OFF_BODY still counts as stuck (ACQUIRING/OFF_BODY take turns)") {
             var s = 0
             for (raw in listOf(P.AVAIL_OFF_BODY, ACQ, P.AVAIL_OFF_BODY, ACQ)) {
                 s = P.nextAcqStreak(s, raw, hrFresh = false, offBody = false, charging = false, worn = true)
@@ -120,11 +119,22 @@ object HrRefreshPolicyTest {
 
         // ── 「戴著」不靠心率 ──
         val FRESH = 60_000L
-        case("worn: 11-17 asleep numbers (skin 34.2, delta 2.8, peak 632)") {
-            check(P.wornByOtherSensors(34.2, 2.8, FRESH, FRESH, 632.0))
+        case("worn: asleep (made up: skin 33.0, delta 2.0, peak 300)") {
+            check(P.wornByOtherSensors(33.0, 2.0, FRESH, FRESH, 300.0))
         }
-        case("not worn: 12-01 on the table (skin 27.4, delta 0.5, peak 6.2)") {
-            check(!P.wornByOtherSensors(27.4, 0.5, FRESH, FRESH, 6.2))
+        case("not worn: on the table (made up: skin 25.0, delta 0.3, peak 3)") {
+            check(!P.wornByOtherSensors(25.0, 0.3, FRESH, FRESH, 3.0))
+        }
+        case("worn: exactly on every threshold counts, a hair outside any one does not") {
+            val tMax = P.WORN_TEMP_FRESH_MS; val mMax = P.WORN_MOTION_FRESH_MS
+            check(P.wornByOtherSensors(30.0, 1.0, tMax, mMax, 20.0))
+            check(P.wornByOtherSensors(40.0, 1.0, tMax, mMax, 20.0))
+            check(!P.wornByOtherSensors(29.9, 1.0, tMax, mMax, 20.0))
+            check(!P.wornByOtherSensors(40.1, 1.0, tMax, mMax, 20.0))
+            check(!P.wornByOtherSensors(30.0, 0.9, tMax, mMax, 20.0))
+            check(!P.wornByOtherSensors(30.0, 1.0, tMax + 1, mMax, 20.0))
+            check(!P.wornByOtherSensors(30.0, 1.0, tMax, mMax + 1, 20.0))
+            check(!P.wornByOtherSensors(30.0, 1.0, tMax, mMax, 19.9))
         }
         case("not worn: warm skin but dead-still hour (table right after hand)") {
             check(!P.wornByOtherSensors(33.0, 2.0, FRESH, FRESH, 7.0))
@@ -158,20 +168,21 @@ object HrRefreshPolicyTest {
             check(P.decideHard(9, true, false, false, NEVER, 3, true) == HardAct.NONE)
         }
 
-        // ── 12-02 複查：拿真資料重放看門狗（修正後的判法）──
-        //   每一踢的輸入是 生理資料/手錶橋接/<日>.jsonl 在那一刻看得到的東西（抽法：scratchpad fix_offbody/dump_kicks2.py，只讀）：
+        // ── 情境重播：看門狗一踢一踢會怎麼判。數字是編的，形狀是實際遇過的 ──
+        //   每一踢的輸入，就是 CollectorService 在那一刻看得到的東西：
+        //   atMin＝從這段開始算第幾分鐘；
         //   reset＝這一踢和上一踢之間發生過什麼（"restart" 服務重啟、"chg" 充電過、"pulse" 心率回來過），照 CollectorService 的歸零規則；
-        //   raw＝HS 最後一句、rawAgeS＝那句幾秒前、wearOff＝佩戴融合判斷是不是 off、skin／delta／tempAgeS＝皮溫、溫差、溫度幾秒前、
-        //   peak＝上次歸零以來到這一踢每分鐘動作量的最大值。動作是這一分鐘剛進來的（看門狗就跑在動作窗口上）→ motionAge＝0。
-        //   每一踢輸出：go＝不算脫錶、照舊重掛 HS；skip＝算脫錶、不重掛；HARD＝這一踢改做徹底重連。
-        class K(val at: String, val reset: String, val raw: String, val rawAgeS: Long, val wearOff: Boolean,
+        //   raw＝Health Services 最後一句、rawAgeS＝那句幾秒前、wearOff＝佩戴融合判斷是不是 off、
+        //   skin／delta／tempAgeS＝皮膚溫度、溫差、溫度幾秒前、peak＝上次歸零以來到這一踢每分鐘動作量的最大值。
+        //   動作是這一分鐘剛進來的（看門狗就跑在動作窗口上）→ motionAge＝0。
+        //   每一踢輸出：go＝不算脫錶、照舊重掛；skip＝算脫錶、不重掛；HARD＝這一踢改做徹底重連。
+        class K(val atMin: Long, val reset: String, val raw: String, val rawAgeS: Long, val wearOff: Boolean,
                 val skin: Double, val delta: Double, val tempAgeS: Long, val peak: Double)
         fun replay(kicks: List<K>): List<String> {
             val out = mutableListOf<String>()
             var streak = 0; var peak = 0.0; var tries = 0; var gaveUp = false; var lastHardS = -1L
             for (k in kicks) {
-                val hms = k.at.split(":").map { it.toLong() }
-                val t = hms[0] * 3600 + hms[1] * 60 + hms[2]
+                val t = k.atMin * 60
                 when (k.reset) {
                     "restart" -> { streak = 0; peak = 0.0; tries = 0; gaveUp = false; lastHardS = -1L }
                     "chg" -> { streak = 0; peak = 0.0 }
@@ -195,72 +206,67 @@ object HrRefreshPolicyTest {
         }
         val OFFB = P.AVAIL_OFF_BODY
 
-        
-        
-        //   複查時的版本：7 踢裡 5 踢判成脫錶跳過、連第幾踢一直被歸零，這段一次徹底重連都不會做。
-        case("replay 11-18 19:40-21:34 (worn, stuck, fake OFF_BODY): never skipped, hard reconnect at 20:43") {
+        // 情境一：一直戴著，心率卡死。服務剛重啟，Health Services 第一句就是 OFF_BODY，之後又自己冒出一次假的，
+        //   佩戴判斷跟著停在 off —— 但皮膚一直是暖的，也一直有在動。
+        //   第一版的規則：七踢裡大半被當成脫錶跳過、連第幾踢一直被歸零，一次徹底重連都不會做。
+        case("replay: worn, stuck, fake OFF_BODY -> never skipped, hard reconnect on the 4th kick") {
             val got = replay(listOf(
-                K("19:40:27", "restart", OFFB, 71, true, 36.12, 5.66, 38, 62.28),
-                K("20:01:27", "", ACQ, 132, true, 33.24, 2.89, 48, 631.15),
-                K("20:22:24", "", ACQ, 823, true, 34.59, 3.15, 56, 61.70),
-                K("20:43:23", "", ACQ, 177, true, 34.16, 1.81, 57, 568.25),
-                K("21:03:32", "", ACQ, 1208, true, 34.15, 1.09, 2, 473.45),
-                K("21:18:37", "", ACQ, 904, false, 35.41, 0.99, 0, 191.64),
-                K("21:34:24", "", ACQ, 947, false, 36.50, 1.41, 47, 155.50),
+                K(0, "restart", OFFB, 45, true, 32.0, 2.2, 25, 90.0),
+                K(18, "", ACQ, 240, true, 32.6, 1.9, 30, 260.0),
+                K(36, "", OFFB, 300, true, 33.1, 2.4, 20, 110.0),     // 又冒一次假的，照樣算「還卡著」
+                K(54, "", ACQ, 420, true, 32.8, 1.6, 40, 340.0),
+                K(72, "", ACQ, 1000, true, 33.4, 1.3, 15, 180.0),
+                K(90, "", ACQ, 800, false, 34.2, 0.7, 30, 220.0),     // 溫差不夠、說不準戴沒戴；佩戴判斷沒說脫下 → 照舊重掛
+                K(108, "", ACQ, 800, false, 33.9, 1.7, 20, 75.0),
             ))
             check(got == listOf("go", "go", "go", "HARD", "go", "go", "go")) { got.toString() }
         }
 
-        
-        //   徹底重連未必救得了，這裡只驗「不會被擋」）。01:44 服務重啟；01:49～02:30、03:22～03:37、04:10～04:30、05:24～05:30
-        //   四次放上充電座（那幾句 OFF_BODY 多半是拿去充電）。05:31 剛下充電座、錶身 40.1 度 → 不算戴著、佩戴判斷 off → 跳過。
-        case("replay 11-12 00:57-05:31 (worn, 4 charger breaks): hard reconnect at 03:20; only 05:31 (skin 40.1 off charger) skipped") {
+        // 情境二：戴著好幾個小時、心率一直卡著，中間服務重啟一次、放上充電座三次（每次都要從頭數）。
+        //   徹底重連未必救得了，這裡只驗「不會被擋」。最後一踢剛下充電座、錶身超過 40 度 → 不算戴著、佩戴判斷 off → 跳過。
+        case("replay: worn for hours with a restart and charger breaks -> one hard reconnect; only the kick right off the hot charger is skipped") {
             val got = replay(listOf(
-                K("00:57:37", "", ACQ, 959, false, 33.34, 1.74, 48, 679.28),
-                K("01:13:35", "", ACQ, 957, false, 33.79, 1.73, 57, 310.79),
-                K("01:28:35", "", ACQ, 900, false, 33.94, 2.00, 0, 132.55),
-                K("01:46:09", "restart", ACQ, 65, true, 38.99, 4.93, 12, 56.59),
-                K("02:31:01", "chg", ACQ, 6, true, 33.85, 1.59, 49, 37.99),
-                K("02:49:10", "", ACQ, 1089, false, 34.54, 2.24, 8, 416.87),
-                K("03:04:18", "", ACQ, 907, false, 35.05, 2.26, 0, 368.42),
-                K("03:20:11", "", ACQ, 951, false, 34.70, 2.01, 41, 297.88),
-                K("03:41:09", "chg", OFFB, 85, true, 37.16, 2.55, 57, 91.71),
-                K("04:02:06", "", ACQ, 809, true, 35.24, 3.01, 56, 303.56),
-                K("04:31:16", "chg", ACQ, 31, true, 33.61, 1.79, 0, 148.06),
-                K("04:47:16", "", ACQ, 959, false, 36.34, 2.43, 58, 864.54),
-                K("05:08:12", "", ACQ, 714, true, 35.63, 3.18, 56, 741.34),
-                K("05:31:10", "chg", ACQ, 57, true, 40.14, 4.80, 57, 159.09),
+                K(0, "", ACQ, 800, false, 32.4, 1.6, 20, 380.0),
+                K(20, "", ACQ, 800, false, 32.9, 1.5, 30, 210.0),
+                K(45, "restart", ACQ, 40, true, 36.8, 3.2, 20, 35.0),
+                K(70, "chg", ACQ, 15, true, 32.7, 1.3, 40, 65.0),
+                K(90, "", ACQ, 1100, false, 33.2, 1.7, 15, 330.0),
+                K(110, "", ACQ, 1100, false, 33.7, 1.9, 25, 280.0),
+                K(130, "", ACQ, 1100, false, 33.9, 2.1, 35, 240.0),   // 放下充電座之後連第四踢
+                K(155, "chg", OFFB, 110, true, 36.2, 2.7, 45, 75.0),
+                K(175, "", ACQ, 900, true, 34.3, 2.6, 50, 190.0),
+                K(200, "chg", ACQ, 45, true, 41.0, 4.2, 30, 120.0),
             ))
-            check(got == listOf("go", "go", "go", "go", "go", "go", "go", "HARD", "go", "go", "go", "go", "go", "skip")) { got.toString() }
+            check(got == listOf("go", "go", "go", "go", "go", "go", "HARD", "go", "go", "skip")) { got.toString() }
         }
 
-        // 11-17 01:08～01:44（複查員要的那一段）：00:53 脫下（OFF_BODY），01:19 戴回去（皮溫 26.5→32.9、動作 200～700），
-        //   HS 01:18 只說了 ACQUIRING，佩戴判斷 off 會停到 01:53。01:08 那踢真的在桌上 → 跳過；
-        //   01:29 那踢（raw=ACQUIRING、wearOff=true）要算戴著、要重掛、連第幾踢 +1。
-        case("replay 11-17: 01:08 table kick skipped; 01:29 back on wrist (ACQUIRING, fused off, skin 32.9) -> re-register, streak 1") {
+        // 情境三：先放在桌上，後來戴回去。Health Services 只說了 ACQUIRING，佩戴判斷還停在 off。
+        //   第一踢真的在桌上（剛放下，溫差和動作都還像戴著，只有皮膚溫度不夠）→ 跳過；
+        //   第二踢（raw=ACQUIRING、wearOff=true）要算戴著、要重掛、連第幾踢 +1。
+        case("replay: on the table -> skipped; back on the wrist (ACQUIRING, fused still off, warm skin) -> re-register, streak 1") {
             val got = replay(listOf(
-                K("01:08:16", "pulse", OFFB, 889, true, 28.38, 0.95, 52, 142.77),
-                K("01:29:02", "", ACQ, 642, true, 32.89, 4.50, 44, 581.12),
-                K("01:44:10", "", ACQ, 907, false, 33.49, 3.38, 0, 909.01),
+                K(0, "pulse", OFFB, 700, true, 26.5, 1.2, 30, 90.0),
+                K(18, "", ACQ, 500, true, 32.0, 2.3, 20, 310.0),
+                K(36, "", ACQ, 900, false, 32.7, 2.8, 10, 420.0),
             ))
             check(got == listOf("skip", "go", "go")) { got.toString() }
-            val worn = P.wornByOtherSensors(32.89, 4.50, 44_000L, 0L, 581.12)
+            val worn = P.wornByOtherSensors(32.0, 2.3, 20_000L, 0L, 310.0)
             check(worn)
-            check(!P.isOffBody(ACQ, 642_000L, wearOff = true, worn = worn))
+            check(!P.isOffBody(ACQ, 500_000L, wearOff = true, worn = worn))
             check(P.shouldReregister("watchdog", NEVER, NEVER, offBody = false))
             check(P.nextAcqStreak(0, ACQ, hrFresh = false, offBody = false, charging = false, worn = worn) == 1)
         }
 
-        // 12-01 19:49～20:50：錶放桌上（19:25 脫下，21:04 戴回去）。20:09、20:29 照樣不重掛（漏洞大掃描當初要擋的就是這種）。
+        // 情境四：脫下來放桌上。中間兩踢不重掛（當初要擋的就是這種）。
         //   已知代價，寫下來免得以後以為是 bug：
-        //   19:49 錶身還熱（皮溫 35.9、溫差 2.5）又剛被拿動（動作 173）→ 別的感測器以為戴著 → 照舊重掛一次（code118 也會）；
-        //   20:50 HS 那句 OFF_BODY 已經滿一小時 → 不算數 → 重掛一次（重掛後 HS 通常馬上又說 OFF_BODY，所以桌上大約一小時一次）。
-        case("replay 12-01 19:49-20:50 on the table: 20:09/20:29 skipped; known costs at 19:49 (warm+moved) and 20:50 (word > 1 h)") {
+        //   第一踢：錶身還熱、又剛被拿動 → 別的感測器以為戴著 → 照舊重掛一次；
+        //   最後一踢：那句 OFF_BODY 已經滿一小時 → 不算數 → 重掛一次（重掛後它通常馬上又說 OFF_BODY，所以桌上大約一小時一次）。
+        case("replay: taken off and left on the table -> middle kicks skipped; known costs at the first (warm + moved) and the last (word > 1 h)") {
             val got = replay(listOf(
-                K("19:49:10", "chg", OFFB, 1435, true, 35.87, 2.47, 0, 173.50),
-                K("20:09:13", "", OFFB, 1202, true, 28.31, 0.68, 0, 7.96),
-                K("20:29:19", "", OFFB, 2408, true, 26.23, 0.30, 0, 9.11),
-                K("20:50:07", "", OFFB, 3656, false, 25.62, 0.22, 36, 9.16),
+                K(0, "chg", OFFB, 900, true, 34.5, 1.8, 20, 130.0),
+                K(25, "", OFFB, 1500, true, 27.5, 0.5, 30, 5.0),
+                K(50, "", OFFB, 3000, true, 24.5, 0.2, 40, 4.0),
+                K(62, "", OFFB, 3720, false, 24.0, 0.1, 10, 4.0),
             ))
             check(got == listOf("go", "skip", "skip", "go")) { got.toString() }
         }

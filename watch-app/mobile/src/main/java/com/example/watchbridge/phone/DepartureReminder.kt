@@ -14,20 +14,20 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * 🚪 出門前提醒帶錶（2026-11-08 code26）—— 接線那半；學法與響不響的規則在 DeparturePolicy（純函式、有離線測試）。
+ * 🚪 出門前提醒帶錶 —— 接線那半；學法與響不響的規則在 DeparturePolicy（純函式、有離線測試）。
  *
  * 看門狗每 15 分鐘叫一次 check()：
- *   1. 一天學一次：讀手機自己存的 手機情境/<日>.jsonl 近 15 天 → 通勤 → 時段（存 prefs，GET /context/now 看得到）。
+ *   1. 一天學一次：讀手機自己存的 手機情境/<日>.jsonl 近 15 天 → 找出固定的出門時段（存 prefs，GET /context/now 看得到）。
  *   2. 現在人在哪（PhoneContext 目前的 Wi-Fi 網段）＋錶最後一筆（WatchLeftBehind.lastWatchRecord）→ 每個時段問 Policy。
- *   3. 要響 → 一則一般通知「⌚ 錶還在充電座上喔，等下出門記得戴」，記 kind=departure_remind，key 存起來（一天一個時段一次）。
- * 學不到時段就什麼都不做（資料不夠不瞎猜）。
+ *   3. 要響 → 一則一般通知，記 kind=departure_remind，key 存起來（一天一個時段一次）。
+ * 學不到時段就什麼都不做（資料不夠不瞎猜）。這些紀錄只留在手機和自己的電腦裡。
  */
 object DepartureReminder {
     private const val TAG = "WatchBridgePhone"
     private const val PREF = "departure"
     private const val CH = "departure_remind_v1"
     private const val NOTIF_ID = 7790
-    private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Macau")
+    private val tz: TimeZone get() = DeparturePolicy.localZone()
 
     @Volatile private var learnedDay: String? = null
     @Volatile var slots: List<DeparturePolicy.Slot> = emptyList(); private set
@@ -36,9 +36,9 @@ object DepartureReminder {
         val app = ctx.applicationContext
         val now = System.currentTimeMillis()
         val prefixes = PhoneContext.homePrefix(app).split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        val today = DeparturePolicy.dayKey(now, TZ)
+        val today = DeparturePolicy.dayKey(now, tz)
         if (learnedDay != today) {
-            slots = runCatching { DeparturePolicy.learn(DeparturePolicy.departures(readEvents(app, 15), prefixes), now, TZ) }
+            slots = runCatching { DeparturePolicy.learn(DeparturePolicy.departures(readEvents(app, 15), prefixes), now, tz) }
                 .onFailure { Log.w(TAG, "出門前提醒：學時段失敗", it) }.getOrDefault(emptyList())
             learnedDay = today
             app.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("slots", slotsJson().toString()).apply()
@@ -53,10 +53,11 @@ object DepartureReminder {
         val prefs = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         val sent = prefs.getStringSet("sent", emptySet()).orEmpty()
         for (s in slots) {
-            val key = DeparturePolicy.shouldRemind(s, now, TZ, here, w, sent) ?: continue
+            val key = DeparturePolicy.shouldRemind(s, now, tz, here, w, sent) ?: continue
             val why = if (w?.charging == true) "錶還在充電座上喔" else "錶還沒戴上喔"
-            val dest = if (s.to == prefixes.getOrNull(1)) "去診所" else if (s.to == prefixes.getOrNull(0)) "回家" else "出門"
-            notify(app, "⌚ $why", "平常這時候（${DeparturePolicy.hhmm(s.medianMin)} 左右）妳會$dest，等下出門記得戴。")
+            // 家裡網段的第一組當作「家」（見 PhoneContext.homePrefix）；其他地方不猜是哪裡，只說出門。
+            val dest = if (s.to == prefixes.getOrNull(0)) "回家" else "出門"
+            notify(app, "⌚ $why", "平常這時候（${DeparturePolicy.hhmm(s.medianMin)} 左右）妳會$dest，等下記得戴。")
             PhoneContext.record(app, "departure_remind", JSONObject().put("key", key).put("slot", DeparturePolicy.hhmm(s.medianMin))
                 .put("to", s.to).put("watch_age_min", w?.ageMin ?: -1).put("watch_charging", w?.charging ?: false))
             // 只留最近 30 個 key

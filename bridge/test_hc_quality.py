@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 import hc_baseline
 from hc_quality import SAMSUNG_ORIGIN, heart_rate_evidence, sleep_evidence
 
+TZ = timezone(timedelta(hours=-5))      # 隨便挑的固定時差，跟誰住哪裡無關
+
 
 META = {"data_origin": SAMSUNG_ORIGIN}
 
@@ -14,17 +16,17 @@ class HealthConnectQualityTest(unittest.TestCase):
         for day, hours in ((10, 17), (11, 16)):
             for hour in range(hours):
                 for minute in (0, 10, 20):
-                    dt = datetime(2026, 9, day, hour, minute, tzinfo=timezone(timedelta(hours=8)))
+                    dt = datetime(2026, 9, day, hour, minute, tzinfo=TZ)
                     rows.append({"_dt": dt, "bpm": 70, "metadata": META})
         rows.append(dict(rows[0]))  # duplicate timestamp cannot add coverage
         rows.append({"_dt": datetime(2026, 9, 12, tzinfo=timezone.utc), "bpm": 70})
         accepted, quality = heart_rate_evidence(
-            rows, now=datetime(2026, 10, 2, tzinfo=timezone(timedelta(hours=8))))
+            rows, now=datetime(2026, 10, 2, tzinfo=TZ))
         self.assertEqual((quality["source_days"], quality["valid_days"], len(accepted)), (2, 1, 51))
         self.assertEqual(quality["capture_ratio"], 0.5)
 
     def test_sleep_uses_sleeping_stages_and_deduplicates(self):
-        start = datetime(2026, 9, 10, 22, tzinfo=timezone(timedelta(hours=8)))
+        start = datetime(2026, 9, 10, 22, tzinfo=TZ)
         split = start + timedelta(minutes=30)
         end = start + timedelta(hours=2)
         def stage(kind, a, b):
@@ -38,7 +40,7 @@ class HealthConnectQualityTest(unittest.TestCase):
         self.assertEqual((sessions[0]["span_hours"], sessions[0]["asleep_hours"]), (2.0, 1.5))
 
     def test_overlapping_sleep_stages_are_not_valid_evidence(self):
-        start = datetime(2026, 9, 10, 22, tzinfo=timezone(timedelta(hours=8)))
+        start = datetime(2026, 9, 10, 22, tzinfo=TZ)
         end = start + timedelta(hours=2)
         row = {"session_end_time": end.isoformat(), "duration_seconds": 7200,
                "metadata": META,
@@ -57,7 +59,7 @@ class HealthConnectQualityTest(unittest.TestCase):
             for hour in range(17):
                 for minute in (0, 10, 20):
                     rows.append({"_dt": datetime(2026, 9, day, hour, minute,
-                                                  tzinfo=timezone(timedelta(hours=8))),
+                                                  tzinfo=TZ),
                                  "bpm": 70, "metadata": META})
         info = hc_baseline.build_numeric("heart_rate", rows)
         self.assertEqual((info["days"], info["status"]), (3, "growing"))

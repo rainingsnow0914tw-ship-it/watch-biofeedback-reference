@@ -1,6 +1,7 @@
 """推訊息到手錶 —— 透過 adb 發手機通知，Wear OS 會自動同步到錶上。
 
 為什麼這條路能成立：
+    Wear OS 的設計就是「手機的通知會鏡射到手錶」。
     所以我們不需要在手錶上寫任何 app，只要能讓手機產生一則通知，
     手錶就會震動並顯示。
 
@@ -26,20 +27,24 @@ USB 線拔掉也能用：
 
 from __future__ import annotations
 
+import shlex
+import shutil
 import subprocess
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
 import sys
-from pathlib import Path
 
-ADB = Path.home() / "AppData/Local/Android/Sdk/platform-tools/adb.exe"
+import 裝置
+import utf8_output
+
+ADB = 裝置.ADB
 
 
 def adb(*args: str, timeout: int = 30) -> tuple[int, str]:
     """執行 adb 指令，回傳 (return code, 輸出)。"""
-    if not ADB.exists():
+    if not shutil.which(ADB):
         return 1, f"找不到 adb：{ADB}\n（Android Studio 裝了就會有）"
     try:
-        r = subprocess.run([str(ADB), *args], capture_output=True,
+        r = subprocess.run([ADB, *args], capture_output=True,
                            text=True, timeout=timeout, encoding="utf-8",
                            errors="ignore", creationflags=_NO_WINDOW)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
@@ -47,35 +52,47 @@ def adb(*args: str, timeout: int = 30) -> tuple[int, str]:
         return 1, "adb 指令逾時"
 
 
-def devices() -> list[str]:
-    """列出連線中的裝置序號。"""
-    _, out = adb("devices")
-    return [ln.split()[0] for ln in out.splitlines()[1:]
-            if ln.strip() and "\tdevice" in ln]
+def phone() -> str | None:
+    """手機的序號。每個指令都要用 -s 指定它：手錶也連著的時候，不指定的話 adb 會直接拒絕（more than one device）。"""
+    if not shutil.which(ADB):
+        return None
+    try:
+        return 裝置.找("phone")
+    except (裝置.裝置不見了, OSError):
+        return None
 
 
 def notify_phone(title: str, text: str, tag: str = "aibao") -> tuple[bool, str]:
-    """Galaxy Wearable 不把 com.android.shell 當作可管理的 app
+    """發一則通知到「手機」。
+
+    ⚠ 這條路到不了手錶。實測確認：
+        Galaxy Wearable 不把 com.android.shell 當作可管理的 app
+        （在它的應用程式通知清單裡搜尋 shell，是「找不到結果」），
         所以 Wear OS 會直接過濾掉這個來源的通知。
 
         整條鏈其他部分都是好的 —— 通知確實進了手機的通知系統，
-        手錶同步機制也正常（用時鐘 app 做對照實驗，手機手錶同時響）。"""
-    devs = devices()
-    if not devs:
-        return False, ("沒有連線中的裝置。\n"
+        手錶同步機制也正常（用時鐘 app 做對照實驗，手機手錶同時響）。
+        唯一的問題是「發送者的身份不被接受」。
+
+    所以這支留著給「只想通知手機」的場合用，要震手錶請用 notify_watch()。"""
+    p = phone()
+    if not p:
+        return False, ("沒有連線中的手機。\n"
                        "  · USB 線插著嗎？\n"
                        "  · 手機上的「允許 USB 偵錯」有沒有按同意？\n"
                        "  · 或先跑 python watch_notify.py --wifi 切成無線")
 
-    code, out = adb("shell", "cmd", "notification", "post",
-                    "-S", "bigtext", "-t", title, tag, text)
+    code, out = adb("-s", p, "shell", "cmd", "notification", "post",
+                    "-S", "bigtext", "-t", shlex.quote(title), tag, shlex.quote(text))      # 為什麼要包引號，見 notify_watch
     if code != 0:
         return False, out.strip()
-    return True, f"已送到手機（裝置 {devs[0]}）"
+    return True, f"已送到手機（裝置 {p}）"
 
 
 def notify_watch(text: str, delay: int = 2) -> tuple[bool, str]:
-    """為什麼要繞這一圈（這是今晚查出來的關鍵）：
+    """發一則訊息到「手錶」—— 借時鐘 app 的計時器當管道。
+
+    為什麼要繞這一圈：
         我們自己發的通知（com.android.shell）會被 Wear OS 過濾掉，
         但時鐘 app 是系統認可的正常 app，它的通知確定會鏡射到手錶
         （實測：計時器響的時候手機和手錶同時響）。
@@ -90,28 +107,28 @@ def notify_watch(text: str, delay: int = 2) -> tuple[bool, str]:
         · 有 delay 秒的延遲（不能瞬間送達）
         · 手機的時鐘 app 裡會留下一筆計時器紀錄
 
+    所以它適合「需要確實被注意到」的訊息，不適合高頻的碎念。
     高頻的用 notify_bridge.py 推到瀏覽器比較不擾人。"""
-    devs = devices()
-    if not devs:
-        return False, "沒有連線中的裝置（先確認 USB 或無線 adb）"
+    p = phone()
+    if not p:
+        return False, "沒有連線中的手機（先確認 USB 或無線 adb）"
 
     # 訊息一定要包單引號再送。
     #
-
-
+    #     adb shell 會把收到的參數，在「裝置端」重新組成一行 shell 命令執行，
     #     所以裝置上的 shell 會再拆一次空格。
-
+    #     訊息「現在幾點了 6」裡的那個空格，
     #     讓 "6" 變成獨立參數，被 am start 當成套件名 → pkg=6 → 整個指令失敗。
     #
     #     之前一直沒炸，純粹是因為中文不帶空格，運氣好而已。
     #     任何含空格、引號的訊息都會炸。
     #
     # 單引號裡的內容 shell 不做任何展開，最安全；
-    # 訊息本身若含單引號，用 '\'' 這個標準寫法escape 掉。
-    safe = "'" + text.replace("'", "'\\''") + "'"
+    # 訊息本身若含單引號，shlex.quote 也會處理好。
+    safe = shlex.quote(text)
 
     code, out = adb(
-        "shell", "am", "start",
+        "-s", p, "shell", "am", "start",
         "-a", "android.intent.action.SET_TIMER",
         "--ei", "android.intent.extra.alarm.LENGTH", str(max(1, delay)),
         "--es", "android.intent.extra.alarm.MESSAGE", safe,
@@ -119,9 +136,10 @@ def notify_watch(text: str, delay: int = 2) -> tuple[bool, str]:
     )
     if code != 0 or "Error" in out:
         return False, out.strip()
-    return True, f"已送到手錶（{delay} 秒後響，裝置 {devs[0]}）"
+    return True, f"已送到手錶（{delay} 秒後響，經過手機 {p}）"
 
 
+# 舊名稱保留，預設走「到得了手錶」的那條路
 def notify(title: str, text: str, tag: str = "aibao") -> tuple[bool, str]:
     return notify_watch(text)
 
@@ -133,13 +151,13 @@ def go_wireless() -> None:
     做法是先透過 USB 叫手機開 5555 埠，再用 IP 連回去。
     手機重開機後要重來一次（Android 的安全設計）。
     """
-    devs = devices()
-    if not devs:
+    p = phone()
+    if not p:
         print("✗ 先用 USB 連上手機再跑這個")
         return
 
     print("取得手機的 Wi-Fi IP…")
-    _, out = adb("shell", "ip", "-f", "inet", "addr", "show", "wlan0")
+    _, out = adb("-s", p, "shell", "ip", "-f", "inet", "addr", "show", "wlan0")
     ip = ""
     for part in out.split():
         if part.startswith(("192.168.", "10.", "172.")) and "/" in part:
@@ -152,7 +170,7 @@ def go_wireless() -> None:
 
     print(f"  手機 IP：{ip}")
     print("切換到無線模式…")
-    adb("tcpip", "5555")
+    adb("-s", p, "tcpip", "5555")
 
     import time
     time.sleep(2)
@@ -170,19 +188,19 @@ def check() -> None:
     print("  連線狀態檢查")
     print("=" * 60)
 
-    print(f"\n  adb 路徑：{'✓' if ADB.exists() else '✗'} {ADB}")
+    print(f"\n  adb 路徑：{'✓' if shutil.which(ADB) else '✗'} {ADB}")
 
-    devs = devices()
-    if devs:
-        print(f"  連線裝置：✓ {', '.join(devs)}")
+    p = phone()
+    if p:
+        print(f"  手機：✓ {p}")
     else:
-        print("  連線裝置：✗ 沒有")
+        print("  手機：✗ 沒有連著")
         _, out = adb("devices")
         print(f"\n{out}")
         return
 
     # 手錶連著沒——看藍牙裡有沒有 Watch
-    _, out = adb("shell", "dumpsys", "bluetooth_manager")
+    _, out = adb("-s", p, "shell", "dumpsys", "bluetooth_manager")
     watch_bonded = "watch" in out.lower()
     print(f"  手錶已配對：{'✓' if watch_bonded else '✗ 找不到 Watch 字樣'}")
 
@@ -198,13 +216,12 @@ def main() -> int:
         go_wireless()
         return 0
 
-
+    # 逐一走過參數，把旗標「和它後面的值」一起挖掉，剩下的才是訊息。
     #
-
-
+    #     原本用「不是 -- 開頭的就當訊息」來過濾，
     #     但 --delay 後面的數字也不是 -- 開頭，於是被當成訊息內容，
-
-
+    #     跑出「現在幾點了 6」這種字串，再加上空格的問題，直接讓指令失敗。
+    #     旗標的「值」要用索引跳過，不能靠前綴判斷。
     argv = sys.argv[1:]
     delay = 2
     rest: list[str] = []
@@ -239,4 +256,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    utf8_output.on()
     sys.exit(main())
