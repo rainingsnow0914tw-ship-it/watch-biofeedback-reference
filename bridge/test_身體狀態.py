@@ -8,8 +8,11 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ibi_windows
 import watch_brain
 import 身體狀態 as b
+
+ibi_windows.IBI_ERA_CUTS = ()      # 這一支測的是沒換過尺的情況，不去讀這台電腦自己的設定檔；換過尺的在 test_ibi_eras.py
 
 ok = fail = 0
 

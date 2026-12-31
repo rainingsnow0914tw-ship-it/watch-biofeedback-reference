@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ibi_windows as iw
 from hrv import analyse
 
+iw.IBI_ERA_CUTS = ()        # 不去讀這台電腦自己的設定檔；切點和刻度的測試在 test_ibi_eras.py
+
 K = 1.31          # Galaxy Watch Ultra 2 實測的單位比值
 T0 = 1_794_000_000_000
 

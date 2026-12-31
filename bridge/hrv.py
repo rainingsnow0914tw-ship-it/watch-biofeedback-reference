@@ -64,7 +64,7 @@ class HrvResult:
     artifact_pct: float
     confidence: float = 1.0      # 靜止比例 × 保留比例（見 ibi_windows 檔頭）
     trusted: bool = True         # 低可信＝在動或雜訊多，錶腦不准拿來下判斷
-    unit_k: float = 1.0          # IBI 的單位比值：新錶約 1.31，原因未明（見 ibi_windows 檔頭）
+    unit_k: float = 1.0          # IBI 的單位比值：新錶約 1.31，有一次系統更新後變成約 1.00；原因未明（見 ibi_windows 檔頭）
 
     @property
     def 說法(self) -> str:
