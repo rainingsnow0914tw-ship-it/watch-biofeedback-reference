@@ -4,6 +4,33 @@
 
 **English.** For people who already run an older copy. The current release adds no features. It fixes things that failed without any error message: a lost access token, an emptied chores list, voice notes that were never transcribed. Those problems were in every earlier release, so please update. Everything was tested against stand-in phones and watches, and **nothing has been tried on a real phone or watch yet**. Stop the running collectors before you replace the files.
 
+## 2027-01-01　只改電腦端（手錶 1.41.1、手機 0.66.1 沒有動）
+
+兩個 App 不用重裝，換 `bridge/`、`config/`、`docs/`、`tools/` 的檔案就好。跟以前一樣，先把正在跑的收集器停掉再換。
+
+### 錶的系統更新過的人，請看這一條
+
+**HRV 的基準現在可以分段。** 錶的系統更新之後，心跳間隔可能換一把尺：單位變了，狀態碼的比例也變了。更新前後算出來的 HRV 不能互相比。舊版不知道這件事，拿更新前的基準去比更新後的數字，`身體狀態.py` 會連續好幾天說「不錯」，身體電量的 HRV 項也被加滿，沒有任何錯誤訊息。
+
+- **要自己填一格才會生效。** `config/brain.example.json` 多了「心跳間隔」→「換尺的時刻」，預設是空的；抄到你的 `config/brain.local.json` 再填。空著的時候，算出來的東西跟上一版一模一樣。你的錶哪一天更新過系統，又看到單位比值變了，就把那個時刻填進去。怎麼找那個時刻，見踩坑筆記 [S8](docs/PITFALLS.md#s8)。
+- 填了之後，基準只跟同一段的比。新的一段累積到 30 個窗口、2 天之前不判，會說「還在重新認識」。最近幾小時或一個晚上剛好跨過那一刻，只看後半段。
+- **每個窗口帶著當時的刻度。** 錶給的心跳間隔會隨著感測器開著的時數越來越粗，錶重開機才歸零；越粗，HRV 被墊得越高。第一個切點以後、刻度 32 以上的窗口不採用。窗口其實有、只是太粗的時候，會說「現在算不準」，並講明是錶這邊的事，不會叫你把錶戴好。為什麼是 32、代價是什麼，寫在 `bridge/ibi_windows.py` 的 `COARSE_STEP`。
+- 設定檔讀不到，或那一格寫的時刻看不懂：不判，並說出原因。不會當成沒有切點。
+- `python bridge/ibi_windows.py <某天的檔>` 多印每個小時的單位比值和刻度，找切點用。
+
+**怎麼看自己有沒有中**：錶的系統更新過，而 `python bridge/身體狀態.py tired` 從那幾天起一直說「不錯」，或一直說累。
+
+### 其他
+
+- **姿態那一行的主詞寫清楚了。** `最近身體.py` 和回話的腦，以前把傾角 50 度上下寫成「手放桌上」。語言模型轉述時會講成錶被拿下來放在桌上，其實人戴著。現在寫明是戴錶的人的手平放著。
+- **踩坑筆記 [S8](docs/PITFALLS.md#s8) 重寫了。** 以前寫的「大約 1.31 倍」讀起來像固定值。裡面的範例用最大公因數求刻度，一拍例外就會被打回 1，那一段不可靠，換掉了。
+
+### 怎麼確認的
+
+- 新測試 36 條，裡面的數字和時刻全部是編的。每一處修正都拿掉跑過一次，看對應的測試變紅。
+- 沒填切點的時候，原本的測試一個字沒改也全過。
+- **沒做的**：沒有在真的手錶上驗過。「換尺」只在一支錶、一次系統更新上看過，別的機型會不會這樣，不知道。把刻度墊高的量從結果裡扣回來，還沒做，也還沒驗。
+
 ## 2026-12　手錶 1.41.1、手機 0.66.1（現在這一版）
 
 沒有新功能。修的是看起來好好的、其實悄悄壞掉的地方：沒有錯誤訊息，只是鑰匙不見了、資料少了一段、該震的沒有震。

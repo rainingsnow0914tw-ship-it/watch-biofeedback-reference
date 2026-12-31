@@ -50,7 +50,7 @@ class SaysAndDoesTest(unittest.TestCase):
         """說明書叫人把「換尺的時刻」填進設定檔。那一格要真的在範例裡、程式真的會去讀，而且範例裡是空的：
         哪一刻換的每支錶不一樣，範例放了一個時刻，照抄的人會把自己的資料切在別人的時刻上。"""
         key = "換尺的時刻"
-        for page in ("docs/PITFALLS.md",):
+        for page in ("docs/PITFALLS.md", "CHANGELOG.md"):
             self.assertTrue(key in (ROOT / page).read_text(encoding="utf-8"), f"{page} 沒有提到「{key}」這一格")
         example = json.loads((ROOT / "config/brain.example.json").read_text(encoding="utf-8"))
         self.assertEqual(example["心跳間隔"][key], [])
