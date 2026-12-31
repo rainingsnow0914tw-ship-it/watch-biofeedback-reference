@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -129,6 +130,24 @@ class SamplesTest(unittest.TestCase):
         self.assertEqual(phone.said_to_watch, [{"text": "聽到了"}], out)
         self.assertEqual(phone.asked[:2], [2 ** 53, 1000], "先問現在的時間、只聽之後講的")
         self.assertIn("你： 你在嗎", out)
+
+    def test_the_grid_step_sample_survives_one_stray_beat(self):
+        """踩坑筆記 S8 的範例以前用最大公因數求刻度：只要一拍不在格子上就被打回 1，粗的時段全部會被看成細的。
+        這裡把那段範例原封不動拿出來跑，數字是編的；答案也要跟程式裡真的在用的那支一樣。"""
+        text = (ROOT / "docs" / "PITFALLS.md").read_text(encoding="utf-8")
+        s8 = text.split('<a id="s8"></a>', 1)[1].split("\n### ", 1)[0]
+        sample = re.search(r"^[ ]*```python\n(.*?)^[ ]*```", s8, re.M | re.S)[1]
+        ns: dict = {}
+        exec(compile(textwrap.dedent(sample), "PITFALLS.md:S8", "exec"), ns)
+        on_grid = [800 + 32 * (i % 5 - 2) for i in range(60)]              # 32 一格，平均 800
+        k, step, got = ns["check_ibi"](on_grid + [801], avg_hr=75, minutes=61 / 75)
+        self.assertEqual(step, 32, "一拍例外就看不出刻度的寫法不能放在說明書裡")
+        self.assertAlmostEqual(k, 1.0, delta=0.05)
+        self.assertAlmostEqual(got, 1.0, delta=0.05)
+        sys.path.insert(0, str(ROOT / "bridge"))
+        import ibi_windows
+        for raws in (on_grid, on_grid + [801], [801, 803, 810, 812, 799, 805, 806, 811] * 3, [800 + 4 * (i % 9) for i in range(40)]):
+            self.assertEqual(ns["check_ibi"](raws, 75, 1)[1], ibi_windows.grid_step(raws), raws[:6])
 
     def test_the_brain_self_check_says_when_the_tool_is_not_installed(self):
         """README 叫人跑 python bridge/watch_brain.py 試回話。沒裝那支工具時，以前是亂碼、三行「→ None」、結束碼 0。"""

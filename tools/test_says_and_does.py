@@ -3,6 +3,7 @@
 
 這幾條都是「說明書寫了不做，另一個檔卻做了」被抓到之後補的。
 跑：python -X utf8 test_says_and_does.py"""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -44,6 +45,16 @@ class SaysAndDoesTest(unittest.TestCase):
         self.assertIn(f"「{label}」的圖示", (ROOT / "README.md").read_text(encoding="utf-8"), "README 講的名字要跟錶上看到的一樣")
         shown = re.findall(r'(?:text = |button\()"([^"]*)"', "".join((wear / f"java/com/example/watchbridge/{n}.kt").read_text(encoding="utf-8") for n in ("ProbeActivity", "MarkActivity")))
         self.assertEqual([s for s in shown if "量心電圖" in s or "量體脂" in s], [])
+
+    def test_the_setting_the_docs_tell_you_to_fill_in_exists_and_ships_empty(self):
+        """說明書叫人把「換尺的時刻」填進設定檔。那一格要真的在範例裡、程式真的會去讀，而且範例裡是空的：
+        哪一刻換的每支錶不一樣，範例放了一個時刻，照抄的人會把自己的資料切在別人的時刻上。"""
+        key = "換尺的時刻"
+        for page in ("docs/PITFALLS.md",):
+            self.assertTrue(key in (ROOT / page).read_text(encoding="utf-8"), f"{page} 沒有提到「{key}」這一格")
+        example = json.loads((ROOT / "config/brain.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(example["心跳間隔"][key], [])
+        self.assertIn(f'.get("{key}")', (ROOT / "bridge/ibi_windows.py").read_text(encoding="utf-8"), "程式沒有在讀這一格")
 
 
 if __name__ == "__main__":
