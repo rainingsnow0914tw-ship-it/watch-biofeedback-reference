@@ -2,7 +2,26 @@
 
 寫給已經裝過的人看：改了什麼、以前會怎樣、怎麼確認的。沒有版本標籤，版本號看兩個 App 的。`chores-helper/` 有自己的[改版紀錄](chores-helper/README.md#改版紀錄)。
 
-**English.** For people who already run an older copy. The current release adds no features. It fixes things that failed without any error message: a lost access token, an emptied chores list, voice notes that were never transcribed. Those problems were in every earlier release, so please update. Everything was tested against stand-in phones and watches, and **nothing has been tried on a real phone or watch yet**. Stop the running collectors before you replace the files.
+**English.** For people who already run an older copy. The latest batch adds two watch faces as source (a Christmas one and a New Year one, see `docs/watchfaces.md`); the two apps are unchanged. The release before it added no features. It fixes things that failed without any error message: a lost access token, an emptied chores list, voice notes that were never transcribed. Those problems were in every earlier release, so please update. Everything was tested against stand-in phones and watches, and **nothing has been tried on a real phone or watch yet**. Stop the running collectors before you replace the files.
+
+## 2027-01-01　多了兩套錶面（手錶 1.41.1、手機 0.66.1 沒有動）
+
+新東西，不影響已經裝好的。不想要錶面的人什麼都不用做。
+
+- **聖誕錶面**：三款（雪球裡的貓、下雪的小屋、聖誕阿寶）包在一起，每個整點自己換一款。長按錶面 → 自訂，可以固定看其中一款。
+- **新年錶面**：跨年前是一個包著的禮物盒，最後一天有倒數，到了新年自己拆開；之後七隻貓一天一隻坐到前面。照 2027 年寫的，現在才裝會直接看到拆開之後的樣子。
+- 兩套都是 Watch Face Format，沒有程式碼。原始檔在 `watch-app/watchface/`，`watch-app/settings.gradle.kts` 多了這個模組。**沒有附編好的安裝檔**，要自己編：`./gradlew :watchface:assembleXmasDebug` 或 `:watchface:assembleNewyearDebug`。
+- 套件名是 `com.example.abaocatface`，跟錶 App 的藍牙安裝本來就在等的那一個一樣。
+- **錶面上的點擊（打電話、說話）開的是錶 App 的畫面。** 沒裝錶 App，點了沒有反應，也沒有錯誤訊息；其他的（時間、日期、氣溫、電量、步數、會動的地方）不需要它。錶 App 的套件名改過的人，跑 `python tools/build_watchface.py --app-package <你的套件名>`。
+- `tools/build_watchface.py`：把聖誕三款組成一份，並在裝之前檢查兩套（圖有沒有少、有沒有多、算式讀不讀得懂、每個分支有沒有地方落）。錶面檔寫錯，錶不會報錯，只會整片黑。
+- 說明在 [`docs/watchfaces.md`](docs/watchfaces.md)：哪些地方會動、哪幾天會變、為什麼這樣寫。
+
+### 怎麼確認的
+
+- 新測試 33 條（`tools/test_build_watchface.py`）：拿假的時刻去算每一條算式，看整點換不換款、午夜拆不拆、七天是不是一輪、節日那幾天掛什麼。時刻、電量、步數都是編的。
+- 在一台 Windows 電腦上兩套都編得出安裝檔，裡面的 xml 跟原始檔一樣。
+- 同一份圖、幾乎同一份 xml 的版本，在 Galaxy Watch Ultra 2 上戴過（差在套件名和點擊要開的目標；新年那一份在錶上多一層沒有公開的小動畫）。看過和沒看過的，分開列在說明的第一張表。
+- **沒做的**：這個倉庫編出來的安裝檔，沒有裝到任何一支真錶上。別的機型沒有試過。耗電沒有量。
 
 ## 2027-01-01　只改電腦端（手錶 1.41.1、手機 0.66.1 沒有動）
 

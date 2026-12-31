@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">聖誕錶面</string>
+    <!-- 長按錶面 → 自訂 的標題和四個選項。watchface.xml 裡寫的是這些名字，不是字本身。
+         標題只有一行，畫在圓螢幕最上面，太長頭尾會被切掉。 -->
+    <string name="look_label">看哪一款</string>
+    <string name="look_rotate">輪流</string>
+    <string name="look_snowglobe">雪球裡的貓</string>
+    <string name="look_cottage">下雪的小屋</string>
+    <string name="look_abao">聖誕阿寶</string>
+</resources>

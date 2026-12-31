@@ -46,6 +46,8 @@ cd watch-app
 
 **兩個 App 要在同一台電腦上編。** 套件名稱和簽章都一樣，手機和手錶才肯互相講話；不一樣時不會報錯，只是什麼都收不到。怎麼檢查見[踩坑筆記 S2](PITFALLS.md#s2)。
 
+**錶面是另外編的**，不在上面那一行裡：`.\gradlew.bat :watchface:assembleXmasDebug`（聖誕）或 `:watchface:assembleNewyearDebug`（新年）。兩套錶面是什麼、怎麼裝，見 [`watchfaces.md`](watchfaces.md)。
+
 ### 安裝
 
 ```powershell

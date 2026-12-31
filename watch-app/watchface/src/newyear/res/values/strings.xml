@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 名字故意不提新年：拆開之前，選錶面的清單上也看得到這個名字。 -->
+    <string name="app_name">小禮物</string>
+</resources>
