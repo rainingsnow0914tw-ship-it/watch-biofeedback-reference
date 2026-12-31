@@ -75,5 +75,30 @@ class RhythmTest(unittest.TestCase):
         self.assertEqual(recent.samsung_minutes(dt.datetime(2026, 1, 5, 3), ses), 60)
 
 
+class PostureWordsTest(unittest.TestCase):
+    """姿態那一行是寫給 AI 讀的。只寫「放桌上」沒有主詞，它會講成錶被拿下來、靜靜放在桌上，其實錶還戴在手上。"""
+
+    def test_a_flat_hand_is_said_about_the_hand_not_the_watch(self):
+        for tilt in (25, 50, 64):
+            with self.subTest(tilt=tilt):
+                text = recent.posture_desc(tilt)
+                self.assertIn("戴錶的人的手", text)
+                self.assertIn("不是錶被拿下來", text)
+
+    def test_face_up_is_a_flat_hand_unless_the_watch_is_off(self):
+        text = recent.posture_desc(10)
+        self.assertIn("戴錶的人的手", text)
+        self.assertIn("沒戴的時候才是錶被放著", text)
+        self.assertNotIn("（放著／", text, "「放著」沒有主詞，會被讀成錶放著")
+
+    def test_the_other_angles_and_the_spread_words_stay(self):
+        self.assertEqual(recent.posture_desc(None), "")
+        self.assertEqual(recent.posture_desc(90), "手垂著或立著")
+        self.assertEqual(recent.posture_desc(120), "錶面翻向自己（像躺著舉手機看）")
+        self.assertEqual(recent.posture_desc(160), "錶面朝下")
+        self.assertTrue(recent.posture_desc(50, 5).endswith("，很穩"))
+        self.assertTrue(recent.posture_desc(50, 70).endswith("，姿勢換來換去"))
+
+
 if __name__ == "__main__":
     unittest.main()

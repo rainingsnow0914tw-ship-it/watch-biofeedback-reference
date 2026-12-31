@@ -40,6 +40,13 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn("：。", rules, "空的一格要寫明白是沒有，不能留一個空的冒號讓模型自己補")
         self.assertIn("現在沒有，不要答應這一類的事", rules)
 
+    def test_the_tilt_rule_talks_about_the_hand_not_the_watch(self):
+        """規則裡寫「手放桌上」，模型會講成「錶放在桌上」。主詞要寫明是使用者的手，而且直接講不要說成錶放著。"""
+        rules = wb.build_rules(settings(代稱="他"))
+        self.assertIn("他的手平放著", rules)
+        self.assertIn("不要講成錶放在桌上", rules)
+        self.assertNotIn("是手放桌上／鍵盤前", rules)
+
 
 class NotInstalledTest(unittest.TestCase):
     """回話要靠另外裝的命令列工具。沒裝的時候要講得出是沒裝，不能是亂碼加 Broken pipe、結束碼還是 0。"""
