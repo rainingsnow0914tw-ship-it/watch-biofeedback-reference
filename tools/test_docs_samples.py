@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = [ROOT / "FOR-AI.md", ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")), ROOT / "chores-helper" / "README.md"]
+PAGES = [ROOT / "FOR-AI.md", ROOT / "README.md", ROOT / "README.zh-TW.md", *sorted((ROOT / "docs").glob("*.md")), ROOT / "chores-helper" / "README.md"]
 TOOL = "claude"          # 回話的腦要另外裝的那支命令列工具。這裡放一支同名的假貨在 PATH 最前面
 
 FAKE_TOOL = '''import json, sys

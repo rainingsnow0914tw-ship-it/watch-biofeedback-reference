@@ -6,7 +6,7 @@
 
 ## 先讀什麼
 
-1. [`README.md`](../README.md) 的「想裝之前先看」：最容易卡在哪裡。
+1. [`README.zh-TW.md`](../README.zh-TW.md) 的「想裝之前先看」：最容易卡在哪裡。
 2. [`ARCHITECTURE.md`](ARCHITECTURE.md)：誰去找誰、走哪個門、還有什麼沒附在這裡。
 3. [`PITFALLS.md`](PITFALLS.md)：看起來正常卻不動的時候，從症狀找。動手前先看最後那張「我們自己最常重犯的錯」。
 
