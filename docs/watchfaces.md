@@ -1,5 +1,19 @@
 # 兩套錶面：聖誕（三款輪流）和新年（會自己拆開）
 
+## 長什麼樣
+
+![新年錶面的動圖：禮物盒上倒數 3、2、1，蓋子翻走，貓一隻一隻跳出來，天上放煙火](img/watchfaces/newyear-unboxing.gif)
+
+新年錶面，12 月 31 日 23:59:57 到 1 月 1 日 00:00:16：倒數 3、2、1，蓋子翻走，貓從盒口跳到自己的位子，煙火放起來。
+
+![新年錶面 1 月 1 日到 1 月 7 日各一格：PP、肥肥、琲琲、茶茶、烈烈、嘟嘟、DD 依序坐在最前面](img/watchfaces/newyear-seven-days.png)
+
+![聖誕錶面三款並排：雪球裡的貓、下雪的小屋、聖誕阿寶](img/watchfaces/xmas-three-looks.png)
+
+<sub>這一頁的圖都是電腦照錶面的規則算出來的畫面，數字是示範用的，不是真錶拍的照片。日期和氣溫那幾個字用的是電腦的字型，錶上是錶自己的字。在真錶上看過哪些、沒看過哪些，見下面的「先講清楚：驗到哪」。</sub>
+
+---
+
 **English.** Two Wear OS watch faces in Watch Face Format (no code, just images and one `watchface.xml` each): a Christmas face that holds three looks and switches every hour, and a New Year face that stays a wrapped gift box until midnight and then opens by itself. Source and build steps only; no prebuilt APK. The taps open screens of the watch app in this repo, so they do nothing without it. An earlier private build of the same images and essentially the same XML (the New Year one with one extra layer that is not published) ran on a Galaxy Watch Ultra 2; **the build in this repo (different package name, one layer removed) has not been installed on a real watch.**
 
 兩套都是 Watch Face Format：沒有程式碼，一套就是一份 `watchface.xml` 加一疊圖。畫布 480×480，圓形螢幕。圖是 AI 畫的水彩貓和一個叫阿寶的角色，貓照著作者家的七隻畫：PP、肥肥、琲琲、茶茶、烈烈、嘟嘟、DD。
@@ -35,6 +49,12 @@
 | 1、4、7…22 點 | **下雪的小屋**：木屋、聖誕樹，貓在窗裡、門口、屋頂、月亮上 | 貓輪流眨眼、橘貓坐雪橇飛過、煙囪冒煙、樹上的燈分三組輪流亮 | 外圈 10 顆燈泡，一顆 10% |
 | 2、5、8…23 點 | **聖誕阿寶**：花環中間是阿寶，貓從雪堆後面探頭，每 5 分鐘換一隻 | 貓躲起來又出來、阿寶轉頭看牠再笑、光繞著花環跑 | 花環上 20 顆燈泡，一顆 5% |
 
+| 雪球裡的貓 | 下雪的小屋 | 聖誕阿寶 |
+|---|---|---|
+| ![聖誕錶面「雪球裡的貓」：戴聖誕帽的橘貓趴在雪坡上，時間 21:08](img/watchfaces/xmas-snowglobe.png) | ![聖誕錶面「下雪的小屋」：木屋、聖誕樹，貓在窗裡、門口和月亮上，時間 22:08](img/watchfaces/xmas-cottage.png) | ![聖誕錶面「聖誕阿寶」：花環中間是戴聖誕帽的阿寶，一隻貓從雪堆後面探頭，時間 23:08](img/watchfaces/xmas-abao.png) |
+
+<sub>電腦照錶面的規則算出來的畫面，數字是示範用的。</sub>
+
 - **輪流的規則**是「現在幾點，除以 3 的餘數」，所以整點換。亮著和暗著一定是同一款。
 - **想固定看一款**：長按錶面 → 自訂 →「看哪一款」，選「輪流」以外的任何一個。
 - **暗版**：每一款有自己的線條畫，時間用細線的數字。亮著的那一層和暗著的那一層是兩個群組，互相切換。
@@ -42,6 +62,10 @@
 - **點哪裡**：每一款剛好兩個點擊區。
   - 打電話（開錶 App 的 `CallActivity`）：三款都是那顆愛心。
   - 說話（開 `TalkActivity`）：雪球那款點鈴鐺、小屋那款點小屋、阿寶那款點阿寶的臉。
+
+三款暗著的樣子：
+
+![聖誕錶面三款的暗版並排：黑底細線的貓臉、小屋和聖誕樹、一頂聖誕帽，時間是細線的數字](img/watchfaces/xmas-always-on.png)
 
 ## 新年錶面
 
@@ -57,6 +81,12 @@
 | 之後每一天 | 七隻貓一天一隻坐到前面，其他六隻在後排；每隻有自己的小動作（打噴嚏、喵一聲、站起來、踩踏、撲過來） |
 | 2 月裡有兩段日子 | 還有兩套節日的畫面會自己換上。這裡先不寫是哪幾天、長什麼樣（留給錶的主人當驚喜），過了再補；等不及可以直接看 xml |
 
+| 12 月 31 日，還有 4 小時 | 跨年那一刻 | 1 月 1 日白天 |
+|---|---|---|
+| ![新年錶面拆開之前：紅色禮物盒，吊牌寫 2026 → 2027、還有 4 小時](img/watchfaces/newyear-gift-box.png) | ![新年錶面的動圖：倒數 3、2、1，蓋子翻走，貓跳出來，煙火](img/watchfaces/newyear-unboxing.gif) | ![新年錶面 1 月 1 日：夜空、屋頂、七隻貓，天上掛著 2027](img/watchfaces/newyear-jan-1.png) |
+
+<sub>電腦照錶面的規則算出來的畫面，數字是示範用的。</sub>
+
 一直都在的：
 
 - **時間**（圖拼的數字）、**日期**、**氣溫**（寫在左邊那顆愛心上）。
@@ -64,6 +94,14 @@
 - **步數**：日期兩旁的小燈籠，每 1000 步亮一盞，最多六盞，從中間往兩邊亮。還沒亮的不畫，不留一排空格。
 - **點哪裡**：左邊的愛心打電話（`CallActivity`），右邊有麥克風的小花說話（`TalkActivity`）。禮物盒本身點了沒有反應。
 - **暗版**：包著的時候是盒子的線條畫，拆開之後是當天值班那隻貓的線條畫。
+
+電量和步數，三種情況並排：
+
+![新年錶面三格並排：電量 78% 外圈紅金相間、燈籠 3 盞；電量 15% 外圈變紅、燈籠 6 盞；電量 100%、320 步沒有燈籠](img/watchfaces/newyear-battery-steps.png)
+
+暗下來的樣子（拆開之前，和其中三天）：
+
+![新年錶面的暗版四格並排：禮物盒、PP、肥肥、茶茶的線條畫，時間是細線的數字](img/watchfaces/newyear-always-on.png)
 
 **現在才裝的人**：過了 2027 年 1 月 1 日，裝上去看到的直接是拆開之後的樣子。想看禮物盒和倒數，要照[最後一節](#想自己改)把年份往後改。
 

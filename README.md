@@ -159,6 +159,25 @@
 
 作者平常用的那一套（中間可以放自己的圖）沒有放進來。想從自己做的錶面直接打開通話，寫法在 [`docs/watch-call.md`](docs/watch-call.md#starting-a-call)。
 
+![新年錶面的動圖：禮物盒上倒數 3、2、1，蓋子翻走，貓一隻一隻跳出來，天上放煙火](docs/img/watchfaces/newyear-unboxing.gif)
+
+新年錶面跨年那十幾秒（電腦照錶面的規則算出來的畫面，數字是示範用的，不是真錶拍的）。七天的貓、聖誕三款、螢幕暗下來的樣子，圖都在 [`docs/watchfaces.md`](docs/watchfaces.md)。
+
+## 看它動起來
+
+阿寶台的短片「手錶八十一難」系列裡的六支，點縮圖會開 YouTube。片子裡是作者自己平常用的那一套，跟這個倉庫放出來的不完全一樣；哪些有放進來，以[最上面那張表](#have)為準。
+
+<table>
+<tr>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/Ye3p--FHaF4"><img src="https://img.youtube.com/vi/Ye3p--FHaF4/hqdefault.jpg" width="150" alt="#3 我叫阿寶，不叫 Apple"></a><br><b>#3 我叫阿寶，不叫 Apple</b><br>喊它名字，它聽成 Apple</td>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/5l3NI5tBY4c"><img src="https://img.youtube.com/vi/5l3NI5tBY4c/hqdefault.jpg" width="150" alt="#4 我想要聖誕的感覺"></a><br><b>#4 我想要聖誕的感覺</b><br>只講一種感覺，它自己幫燈配色</td>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/Fq6YeMIie9Q"><img src="https://img.youtube.com/vi/Fq6YeMIie9Q/hqdefault.jpg" width="150" alt="#5 我想要浪漫的"></a><br><b>#5 我想要浪漫的</b><br>說「浪漫」，它把房間變成粉紅色</td>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/QQr6hmxYeWA"><img src="https://img.youtube.com/vi/QQr6hmxYeWA/hqdefault.jpg" width="150" alt="#6 她在跟空氣打架"></a><br><b>#6 她在跟空氣打架</b><br>揮拳把它叫醒</td>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/PC74iyvyFkA"><img src="https://img.youtube.com/vi/PC74iyvyFkA/hqdefault.jpg" width="150" alt="#7 我們沒有業配"></a><br><b>#7 我們沒有業配</b><br>一支錶裡有三個 AI</td>
+<td align="center" valign="top" width="16%"><a href="https://youtube.com/shorts/Sdjb-czpzSw"><img src="https://img.youtube.com/vi/Sdjb-czpzSw/hqdefault.jpg" width="150" alt="#8 這次有幻覺的不是 AI"></a><br><b>#8 這次有幻覺的不是 AI</b><br>用講的就能計時提醒</td>
+</tr>
+</table>
+
 ## 怎麼運作
 
 ```
