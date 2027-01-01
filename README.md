@@ -39,6 +39,8 @@ This was made by a non-engineer working with their own AI. What is here is the s
 | Automatically raising an alarm or phoning someone when something happens | ⬜ **No, and please do not wire it up that way** |
 | ECG, body fat | 🧪 **An experiment only, not a feature.** The watch has an icon called 「感測器測試」 ("Sensor test"). Its only purpose is to confirm whether a third-party app can get data from these two sensors: the screen only shows how many samples arrived; it draws no waveform and interprets nothing. The raw numbers it measures travel back to the PC by the same route as heart rate. This is not a medical device |
 
+**Pictures for the rows above:** [data coming home](#how) · [one line per hour](#hourly) · [the card on the watch](#use) · [the four "how urgent" answers](docs/ARCHITECTURE.md#triage) · [the chores card](chores-helper/README.md#looks) · [three ways to talk to it, and the piece each one is missing](docs/ARCHITECTURE.md#talk-routes). They are drawn on a PC, not photographed, and the numbers in them are demo values.
+
 **This version (watch 1.41.1, phone 0.66.1) has not yet been installed on a real phone and watch.** After the changes, it was only tested against a fake phone and a fake watch. Where the table above says "Yes", it means the code is there and has been tested, not that this version has been verified while worn. Details are in the [changelog](CHANGELOG.md).
 
 The only things the phone and watch will remind you about on their own are a few small matters, for example: the watch's data has stopped, you left home without the watch or the phone, or the once-a-week weigh-in.
@@ -149,9 +151,15 @@ With none of the optional parts turned on, the measured data only travels betwee
 
 In addition, the traffic between the phone and the PC is **unencrypted HTTP**, with one key keeping others out; use it only on Wi-Fi you trust. The full list and how to turn each item off are in [`docs/SECURITY.md`](docs/SECURITY.md). Read it before turning any of them on.
 
+<a id="use"></a>
 ## What it is like to use
 
 In words: tap the microphone on the watch and say a sentence. The watch buzzes, shows the reply as a card, and reads it aloud at the same time. A reply is about two or three sentences.
+
+<p align="center">
+  <img src="docs/img/features/say-card.png" width="600" alt="Mock-up: one command on the PC sends a sentence, and the watch shows it as a card with a button to answer by voice, a button to hear it again and a button to dismiss">
+</p>
+<p align="center"><sub>The same card, sent from the PC with one command (a mock-up drawn on a PC from the card layout in the watch app; not a photo of a real watch).</sub></p>
 
 How it usually replies, and why it replies that way: [`docs/demo-conversation.md`](docs/demo-conversation.md) has seven sample exchanges (the people and the conversations are made up).
 
@@ -197,7 +205,13 @@ The one the author uses day to day (you can put your own picture in the middle) 
 
 The seven days of cats, the three Christmas looks, what it looks like when the screen dims, and how to read the battery and the steps: the pictures are all in [`docs/watchfaces.en.md`](docs/watchfaces.en.md).
 
+<a id="how"></a>
 ## How it works
+
+<p align="center">
+  <img src="docs/img/features/data-flow.png" width="600" alt="Diagram: the watch sends its readings to the phone over Bluetooth every 10 minutes, the PC fetches them from the phone over home Wi-Fi every 10 minutes, and one sentence can go back to the watch">
+</p>
+<p align="center"><sub>The same thing as the text diagram below, drawn as a picture (drawn on a PC; not a photo).</sub></p>
 
 ```
 Watch (Wear OS app) ──Bluetooth──▶ Phone (Android app, small server) ──Wi-Fi──▶ PC (Python)
@@ -217,6 +231,12 @@ Talking while out   Phone ◀─network─▶ the relay you set up yourself ◀�
 - **The reply brain**: `bridge/watch_brain.py`. It puts what you said, the recent body summary and the memory you wrote for it together into a prompt and asks the language model. A few rules are hard-coded into it: what the person says ranks ahead of the sensors; if it doesn't know, it says it doesn't know; it may only say it did something if it really did it. For the name, the city and what it can do, copy [`config/brain.example.json`](config/brain.example.json) to `config/brain.local.json` and edit that. Sample conversations are in [`docs/demo-conversation.md`](docs/demo-conversation.md) (the people and the conversations are made up).
 - **Voice calls**: the watch side is in [`docs/watch-call.md`](docs/watch-call.md); 「聊」 ("Chat") on the phone's home screen is in [`docs/realtime-voice.md`](docs/realtime-voice.md).
 - **A few handy extras**: a 「記一筆」 ("Note it") button on the watch (feeling unwell, got up, exercise…), recordings transcribed to text on your own PC, [a card that counts the seconds along with you](CHANGELOG.md#timer-card), and a button that switches one smart light on and off.
+
+<a id="hourly"></a>
+<p align="center">
+  <img src="docs/img/features/hourly-summary.png" width="560" alt="Ten sample hours, one line each: minutes worn, heart rate low, middle and high, amount of motion, and a verdict such as ok, flag, no_data, unknown, off or charging">
+</p>
+<p align="center"><sub>What "one line per hour" looks like. The values were computed on a PC by this repo's own summary code from made-up readings; every number is a demo value. The four "how urgent" answers are pictured in <a href="docs/ARCHITECTURE.md#triage">docs/ARCHITECTURE.md</a>, and the three ways of talking to it, with the piece each one is missing, <a href="docs/ARCHITECTURE.md#talk-routes">here</a>.</sub></p>
 
 Who contacts whom, and through which door, is drawn in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

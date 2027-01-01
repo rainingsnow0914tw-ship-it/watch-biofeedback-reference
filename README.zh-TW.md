@@ -39,6 +39,8 @@
 | 出事時自動發警報、打電話叫人 | ⬜ **沒有，也請不要這樣接** |
 | 心電圖、體脂 | 🧪 **只是實驗，不是功能。** 錶上有一個叫「感測器測試」的圖示，只用來確認第三方 App 拿不拿得到這兩種感測器的資料：畫面只顯示收到幾筆，不畫波形、不判讀。量到的原始數字跟心率走同一條路存回電腦。這不是醫療器材 |
 
+**上面幾列長什麼樣，有圖：**[資料怎麼回到電腦](#how) · [一小時一行](#hourly) · [錶上那張卡片](#use) · [「急不急」的四種答案](docs/ARCHITECTURE.md#triage) · [家務的卡片](chores-helper/README.md#looks) · [三條說話的路，和各缺哪一段](docs/ARCHITECTURE.md#talk-routes)。都是電腦畫的示意圖，不是實拍，上面的數字是示範。
+
 **這一版（手錶 1.41.1、手機 0.66.1）還沒有裝到真的手機和手錶上。** 改完之後，只用假的手機、假的錶測過。上面寫「有」的，指的是程式在、測試過，不是這一版戴著驗過。細節在[更新紀錄](CHANGELOG.md)。
 
 手機和手錶自己就會提醒的，只有幾件小事，例如手錶的資料斷了、出門忘了帶錶或手機、每週量一次體重。
@@ -149,9 +151,15 @@
 
 另外，手機和電腦之間走的是**沒有加密的 HTTP**，靠一把鑰匙擋人，只在自己信任的 Wi-Fi 用。完整的清單和關法在 [`docs/SECURITY.md`](docs/SECURITY.md)，打開任何一項之前先看。
 
+<a id="use"></a>
 ## 用起來是什麼樣子
 
 用文字說：在錶上按一下麥克風、開口說一句，錶會震一下，把回話顯示成一張卡片，同時唸出來。回話大約兩三句。
+
+<p align="center">
+  <img src="docs/img/features/say-card.png" width="600" alt="示意畫面：電腦上一行指令送出一句話，錶上跳出一張卡片，上面有用講的回它、再聽一次、收起三個鈕">
+</p>
+<p align="center"><sub>同一張卡片，從電腦用一行指令送過去的樣子（電腦照錶 App 裡的卡片版面畫的示意畫面，不是真錶拍的）。</sub></p>
 
 它平常怎麼回、為什麼這樣回，[`docs/demo-conversation.md`](docs/demo-conversation.md) 有七段示範（人物和對話都是編的）。
 
@@ -197,7 +205,13 @@
 
 七天的貓、聖誕三款、螢幕暗下來的樣子、電量和步數怎麼看，圖都在 [`docs/watchfaces.md`](docs/watchfaces.md)。
 
+<a id="how"></a>
 ## 怎麼運作
+
+<p align="center">
+  <img src="docs/img/features/data-flow.png" width="600" alt="示意圖：手錶每 10 分鐘經藍牙把量到的資料送到手機，電腦每 10 分鐘經家裡的 Wi-Fi 向手機拿，電腦也能送一句話回錶上">
+</p>
+<p align="center"><sub>跟下面那張文字圖講的是同一件事，畫成圖（電腦畫的示意圖，不是實拍）。</sub></p>
 
 ```
 手錶（Wear OS App）──藍牙──▶ 手機（Android App，小伺服器）──Wi-Fi──▶ 電腦（Python）
@@ -217,6 +231,12 @@
 - **回話的腦**：`bridge/watch_brain.py`。把你說的話、最近的身體摘要和你寫給它的記憶組成提示詞，去問語言模型。幾條規矩寫死在裡面：人說的話排在感測器前面、不知道就說不知道、真的做了才能說做了。名字、城市、它會做什麼，照 [`config/brain.example.json`](config/brain.example.json) 抄一份 `config/brain.local.json` 來改。示範對話在 [`docs/demo-conversation.md`](docs/demo-conversation.md)（人物和對話都是編的）。
 - **講電話**：錶上的在 [`docs/watch-call.md`](docs/watch-call.md)，手機首頁「聊」的在 [`docs/realtime-voice.md`](docs/realtime-voice.md)。
 - **幾樣順手的**：錶上「記一筆」的按鈕（不舒服、起床、運動⋯）、錄音在自己的電腦上轉成文字、[陪你數秒的卡片](CHANGELOG.md#timer-card)、開關一盞智慧燈的鈕。
+
+<a id="hourly"></a>
+<p align="center">
+  <img src="docs/img/features/hourly-summary.png" width="560" alt="十個示範的小時，一小時一行：戴了幾分鐘、心率的低中高、動作量，和這一小時的結論（ok、flag、no_data、unknown、off、charging）">
+</p>
+<p align="center"><sub>「一小時一行」長這樣。數值是這個倉庫自己的摘要程式，從編出來的資料算的，全部是示範數字。「急不急」的四種答案畫在 <a href="docs/ARCHITECTURE.md#triage">docs/ARCHITECTURE.md</a>；三條說話的路、各缺哪一段，在<a href="docs/ARCHITECTURE.md#talk-routes">這裡</a>。</sub></p>
 
 誰去找誰、走哪一道門，畫在 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
