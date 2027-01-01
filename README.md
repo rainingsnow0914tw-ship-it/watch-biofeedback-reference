@@ -169,6 +169,19 @@
 </tr>
 </table>
 
+#### 還在路上的兩樣
+
+下面這兩樣是作者自己那一套裡天天在用的，**程式還沒放進這個倉庫**。先放畫面，讓你知道一支錶還能這樣用；哪些已經放進來，還是以[最上面那張表](#have)為準。
+
+<table>
+<tr>
+<td align="center" valign="top" width="50%"><img src="docs/img/features/brush-coach.gif" width="260" alt="刷牙教練的動圖：錶面一區一區顯示現在刷哪裡，外圈是進度"><br><b>刷牙教練</b><br>一區一區唸現在刷哪裡，換地方會震，全程四分鐘</td>
+<td align="center" valign="top" width="50%"><img src="docs/img/features/exercise-coach.gif" width="260" alt="帶操的動圖：錶面顯示現在做第幾個動作，外圈是進度"><br><b>帶操</b><br>說一聲「帶我做上半身」，它喊口令帶你做完五個動作</td>
+</tr>
+</table>
+
+<sub>畫面是電腦重現的錶面，而且是快轉的；實際上錶會把口令唸出來。</sub>
+
 ## 錶面
 
 倉庫裡有兩套節日錶面，都是 Watch Face Format（沒有程式碼，只有圖和一份 xml）：
