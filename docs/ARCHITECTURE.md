@@ -18,6 +18,11 @@
 電腦（bridge/）        收集 → 每小時摘要 → 判斷 → 一句話送回手機、手錶
 ```
 
+<p align="center">
+  <img src="img/features/data-flow.png" width="600" alt="示意圖：手錶每 10 分鐘經藍牙把量到的資料送到手機，電腦每 10 分鐘經家裡的 Wi-Fi 向手機拿，電腦也能送一句話回錶上">
+</p>
+<p align="center"><sub>同一件事畫成圖（電腦畫的示意圖，不是實拍）。Drawn on a PC; not a photo.</sub></p>
+
 下面三條是選配，不設定就不會連：
 
 - 手機 → **你自己架的雲端中轉站**：出門也能說話、錶上打電話。
@@ -25,6 +30,12 @@
 - 電腦 → **你選的語言模型**：回話的腦 `bridge/watch_brain.py`。
 
 打開哪一條、會有哪些資料離開你的裝置，列在 [`SECURITY.md`](SECURITY.md)。三條都不開，也還有三件小事會連出去，那裡一起寫了。
+
+<a id="talk-routes"></a>
+<p align="center">
+  <img src="img/features/three-routes.png" width="640" alt="示意圖：三條說話的路。對著錶講話缺電腦上一直聽一直回的那支程式；講電話缺把通行證送進手機的程式；出門說話缺你自己架的中轉站伺服器">
+</p>
+<p align="center"><sub>三條說話的路。橘色虛線框是這個倉庫沒有附、要自己補的那一段（電腦畫的示意圖）。Three ways to talk to it; the dashed orange boxes are the pieces this repo does not include.</sub></p>
 
 ## 誰去找誰
 
@@ -78,6 +89,17 @@ call_phone.send("/context_config", {"home_prefix": "192.168.50."})
 3. **判斷**：`triage.py` 分急和不急。預設只寫進日誌，不通知人（影子模式）。`canary.py` 定期故意餵一筆異常，證明它真的還會叫。
 4. **說話**：`watch_brain.py` 收一句文字、回一句文字。
 5. **送回去**：`call_phone.py` 把一句話送到錶上、叫手機響。
+
+<p align="center">
+  <img src="img/features/hourly-summary.png" width="560" alt="十個示範的小時，一小時一行：戴了幾分鐘、心率的低中高、動作量，和這一小時的結論">
+</p>
+<p align="center"><sub>第 2 步壓出來的「一小時一行」。數值是 <code>摘要層.py</code> 從編出來的資料算的，全部是示範數字。</sub></p>
+
+<a id="triage"></a>
+<p align="center">
+  <img src="img/features/triage-levels.png" width="560" alt="示意圖：判斷只有四種答案，green 正常、yellow 有點不對、red 要立刻確認、unknown 說不準，各附一句 canary.py 對編出來的情況印的話">
+</p>
+<p align="center"><sub>第 3 步只回四種答案。圖上四句是 <code>python bridge/canary.py -v</code> 對編出來的情況印的，數字是示範；結果只寫進日誌，不會通知人。Only four answers; the result is only written to a log.</sub></p>
 
 都放在電腦的 `生理資料/` 底下，不進版控：
 

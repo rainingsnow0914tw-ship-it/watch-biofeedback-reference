@@ -19,6 +19,11 @@ Tap the talk button on the phone home screen and just talk — it hears tone, an
 
 The PC side (minting passes) and the phone side are here. The small script that delivers a pass to the phone, the relay server, and the look-up tools behind it are not; the first one is a dozen lines, below.
 
+<p align="center">
+  <img src="img/features/three-routes.png" width="640" alt="示意圖：三條說話的路，第 2 條是講電話，缺的是把通行證送進手機的程式">
+</p>
+<p align="center"><sub>三條說話的路，這一頁講的是第 2 條（電腦畫的示意圖）。Route 2 in this picture is what this page covers.</sub></p>
+
 ## 十分鐘先跑起來 Try it
 
 1. 先照 [`BUILD.md`](BUILD.md#token) 把手機 8788 的設定檔填好，`python bridge\watch_puller.py --once` 要通。
