@@ -25,7 +25,7 @@
 <p align="center">
   <img src="../docs/img/features/chores-card.png" width="600" alt="示意畫面：電腦派一件「去超商買牛奶」，手機跳出全螢幕的大卡片，有好了、做不到、晚點三顆鈕；裝了錶 App 的話錶上也有同一張">
 </p>
-<p align="center"><sub>手機上跳出來的大卡片，和裝了錶 App 之後錶上的那一張（電腦照程式裡的版面畫的示意畫面，不是實拍；按鈕的樣子和大小以真機為準）。A mock-up drawn on a PC from the layouts in the code; not a photo.</sub></p>
+<p align="center"><sub>手機上跳出來的大卡片，和裝了錶 App 之後錶上的那一張（電腦照程式裡的版面畫的示意畫面，不是實拍；按鈕的樣子和大小以真機為準；大卡片這一版編譯過、測試過，還沒在真的手機和錶上重試，見下面「還沒驗過的」）。A mock-up drawn on a PC from the layouts in the code; not a photo.</sub></p>
 
 - **兩把鑰匙（＋一把選配）**：電腦一把、手機一把，互相打不開對方的門。手機那把就算被別人拿到，也派不了工、看不到回答。
   想讓家人用他們自己的系統派工給你，可以再發一把**只能投遞**的鑰匙（見「讓家人／別人派工給你」）。
