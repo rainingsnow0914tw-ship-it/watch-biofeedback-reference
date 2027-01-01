@@ -22,7 +22,9 @@ def text_files():
 class SaysAndDoesTest(unittest.TestCase):
     def test_developer_mode_steps_are_not_reprinted_anywhere(self):
         """README 說三星的開發者模式「這裡不轉貼開啟步驟」。三星的說明也要求不要把步驟給 App 的使用者。"""
-        self.assertIn("不轉貼開啟步驟", (ROOT / "README.md").read_text(encoding="utf-8"), "README 那句保證不見了，這條測試要跟著想一下")
+        # 首頁有兩份：README.md 是英文，README.zh-TW.md 是中文。兩份都要留著這句保證
+        for page, promise in (("README.zh-TW.md", "不轉貼開啟步驟"), ("README.md", "the steps to turn it on are not reproduced here")):
+            self.assertIn(promise, (ROOT / page).read_text(encoding="utf-8"), f"{page} 那句保證不見了，這條測試要跟著想一下")
         steps = re.compile(r"(Samsung Health|Health Platform|三星健康)[^\n]{0,40}(→|->|＞|>)[^\n]{0,40}(連點|點.{0,3}下|tap)", re.I)
         found = [f"{f.relative_to(ROOT).as_posix()}:{text[:m.start()].count(chr(10)) + 1}" for f, text in text_files() for m in steps.finditer(text)]
         self.assertEqual(found, [], "這幾行寫了開啟步驟，改成官方說明的連結")
@@ -42,7 +44,8 @@ class SaysAndDoesTest(unittest.TestCase):
         manifest = (wear / "AndroidManifest.xml").read_text(encoding="utf-8")
         label = re.search(r'android:name="\.ProbeActivity".*?android:label="([^"]+)"', manifest, re.S).group(1)
         self.assertEqual(label, "感測器測試")
-        self.assertIn(f"「{label}」的圖示", (ROOT / "README.md").read_text(encoding="utf-8"), "README 講的名字要跟錶上看到的一樣")
+        for page, said in (("README.zh-TW.md", f"「{label}」的圖示"), ("README.md", f"an icon called 「{label}」")):
+            self.assertIn(said, (ROOT / page).read_text(encoding="utf-8"), f"{page} 講的名字要跟錶上看到的一樣")
         shown = re.findall(r'(?:text = |button\()"([^"]*)"', "".join((wear / f"java/com/example/watchbridge/{n}.kt").read_text(encoding="utf-8") for n in ("ProbeActivity", "MarkActivity")))
         self.assertEqual([s for s in shown if "量心電圖" in s or "量體脂" in s], [])
 

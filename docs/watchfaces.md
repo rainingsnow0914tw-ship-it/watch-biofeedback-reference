@@ -1,5 +1,7 @@
 # 兩套錶面：聖誕（三款輪流）和新年（會自己拆開）
 
+[English →](watchfaces.en.md)
+
 ## 長什麼樣
 
 ![新年錶面的動圖：禮物盒上倒數 3、2、1，蓋子翻走，貓一隻一隻跳出來，天上放煙火](img/watchfaces/newyear-unboxing.gif)
